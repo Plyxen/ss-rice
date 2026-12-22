@@ -92,6 +92,7 @@ enum Act {
     Event(usize),
     OpenReport,
     OpenFolder,
+    Copy,
     Again,
     Minimise,
     Maximise,
@@ -104,6 +105,7 @@ enum Later {
     Elevate,
     Open(String),
     Folder(String),
+    Copy(Vec<std::path::PathBuf>),
     Show(SHOW_WINDOW_CMD),
     Close,
 }
@@ -441,6 +443,8 @@ struct App {
     strip: RECT,
     zoomed: bool,
     begun: Instant,
+    /// When the report was put on the clipboard, and whether that worked.
+    copied: Option<(Instant, bool)>,
 }
 
 const WM_DONE: u32 = WM_APP + 1;
@@ -575,12 +579,16 @@ impl App {
         let mut right = wd - u.px(10);
         let text = match rep {
             Some(r) => {
-                for (s, a, main) in [("scan again", Act::Again, false), ("show files", Act::OpenFolder, false), ("open report", Act::OpenReport, true)] {
+                for (s, a, main) in [("scan again", Act::Again, false), ("show files", Act::OpenFolder, false), ("copy report", Act::Copy, false), ("open report", Act::OpenReport, true)] {
                     let w = u.width(s, F::Bold) + u.px(24);
                     u.button(rc(right - w, y + u.px(8), right, h - u.px(7)), s, a, main);
                     right -= w + u.px(6);
                 }
-                format!("{} \u{B7} {} \u{B7} {} checks failed", if r.admin { "administrator" } else { "not administrator" }, report::span(r.secs), r.failed)
+                match self.copied.filter(|x| x.0.elapsed().as_secs() < 8) {
+                    Some((_, true)) => "copied, paste with Ctrl+V".into(),
+                    Some(_) => "copying failed, use show files".into(),
+                    None => format!("{} \u{B7} {} \u{B7} {} failed", if r.admin { "admin" } else { "not admin" }, report::span(r.secs), r.failed),
+                }
             }
             None if self.scanning => "reading only, nothing is changed or sent".into(),
             None => if self.admin { "administrator".into() } else { "not administrator".into() },
@@ -1278,6 +1286,7 @@ impl App {
             Act::Minimise => return Later::Show(SW_MINIMIZE),
             Act::Maximise => return Later::Show(if self.zoomed { SW_RESTORE } else { SW_MAXIMIZE }),
             Act::Close => return Later::Close,
+            Act::Copy => return self.rep.as_ref().map_or(Later::Nothing, |r| Later::Copy(vec![r.html.clone(), r.log.clone()])),
             Act::OpenReport => return self.rep.as_ref().map_or(Later::Nothing, |r| Later::Open(r.html.to_string_lossy().into_owned())),
             Act::OpenFolder => return self.rep.as_ref().map_or(Later::Nothing, |r| Later::Folder(r.html.to_string_lossy().into_owned())),
         }
@@ -1374,6 +1383,7 @@ fn finish(hwnd: HWND) {
         a.kind = "";
         a.span = None;
         a.anchor = None;
+        a.copied = None;
         a.open.clear();
         a.row = None;
         a.cols = (usize::MAX, 0, vec![]);
@@ -1418,6 +1428,11 @@ fn later(hwnd: HWND, l: Later) {
         Later::Close => unsafe {
             DestroyWindow(hwnd);
         },
+        Later::Copy(files) => {
+            let ok = win::copy_files(hwnd, &files);
+            with(|a| a.copied = Some((Instant::now(), ok)));
+            unsafe { InvalidateRect(hwnd, null(), 0) };
+        }
         Later::Open(p) => run(&p, ""),
         Later::Folder(p) => run("explorer.exe", &format!("/select,\"{p}\"")),
     }
@@ -1618,7 +1633,7 @@ pub fn run(o: Options, start: bool) {
         let game = o.game;
         let app = App {
             u, o, admin: win::is_admin(), note: String::new(), scanning: false, shown: 0.0, progress: Arc::new(Mutex::new(Progress::new(game))), rep: None,
-            tab: Tab::Summary, level: None, kind: "", open: HashSet::new(), section: 0, row: None, rows: vec![], cols: (usize::MAX, 0, vec![]), drag: None, down: None, span: None, anchor: None, strip: zeroed(), zoomed: false, begun: Instant::now(),
+            tab: Tab::Summary, level: None, kind: "", open: HashSet::new(), section: 0, row: None, rows: vec![], cols: (usize::MAX, 0, vec![]), drag: None, down: None, span: None, anchor: None, strip: zeroed(), zoomed: false, begun: Instant::now(), copied: None,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         // Small corners and a dim edge; Windows versions that do not know these settings ignore them.

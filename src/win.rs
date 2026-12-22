@@ -330,6 +330,47 @@ pub fn enable_debug() {
         CloseHandle(t);
     }
 }
+/// The list of files Windows expects on the clipboard: a header, then the paths, each ending in a zero, and one more zero.
+fn drop_list(files: &[std::path::PathBuf]) -> Vec<u8> {
+    use std::os::windows::ffi::OsStrExt;
+    // DROPFILES: where the paths start, a point, a flag, and "wide letters".
+    let mut b: Vec<u8> = [20u32, 0, 0, 0, 1].iter().flat_map(|x| x.to_le_bytes()).collect();
+    for f in files {
+        b.extend(f.as_os_str().encode_wide().chain([0]).flat_map(|x| x.to_le_bytes()));
+    }
+    b.extend([0, 0]);
+    b
+}
+/// Puts files on the clipboard, so that they can be pasted into a chat. Only called when the button is clicked.
+pub fn copy_files(hwnd: HWND, files: &[std::path::PathBuf]) -> bool {
+    use windows_sys::Win32::System::{DataExchange::*, Memory::*};
+    const CF_HDROP: u32 = 15;
+    let files: Vec<_> = files.iter().map(|f| std::path::absolute(f).unwrap_or_else(|_| f.clone())).collect();
+    if files.is_empty() || !files.iter().all(|f| f.is_file()) {
+        return false;
+    }
+    let list = drop_list(&files);
+    unsafe {
+        // Another program can hold the clipboard for a moment.
+        if !(0..10).any(|i| OpenClipboard(hwnd) != 0 || { if i < 9 { Sleep(20) }; false }) {
+            return false;
+        }
+        let mem = GlobalAlloc(GMEM_MOVEABLE, list.len());
+        let at = if mem.is_null() { null_mut() } else { GlobalLock(mem) };
+        let mut ok = false;
+        if !at.is_null() {
+            std::ptr::copy_nonoverlapping(list.as_ptr(), at as *mut u8, list.len());
+            GlobalUnlock(mem);
+            // After this the memory belongs to Windows.
+            ok = EmptyClipboard() != 0 && !SetClipboardData(CF_HDROP, mem).is_null();
+        }
+        if !ok && !mem.is_null() {
+            GlobalFree(mem);
+        }
+        CloseClipboard();
+        ok
+    }
+}
 pub fn known_folder(id: u128) -> String {
     unsafe {
         let g = windows_sys::core::GUID::from_u128(id);
@@ -687,4 +728,20 @@ pub fn device_present(id: &str) -> bool {
     use windows_sys::Win32::Devices::DeviceAndDriverInstallation::CM_Locate_DevNodeW;
     let mut node = 0u32;
     unsafe { CM_Locate_DevNodeW(&mut node, w(id).as_ptr(), 0) == 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_list() {
+        let b = drop_list(&["C:\\a.html".into(), "C:\\é.log".into()]);
+        assert_eq!((b[0], b[16]), (20, 1));
+        let text: Vec<u16> = b[20..].chunks(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+        assert_eq!(String::from_utf16(&text).unwrap(), "C:\\a.html\0C:\\é.log\0\0");
+        // Files that are not there are refused before the clipboard is touched.
+        assert!(!copy_files(null_mut(), &["C:\\no such folder\\x.html".into()]));
+        assert!(!copy_files(null_mut(), &[]));
+    }
 }

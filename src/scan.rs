@@ -30,11 +30,53 @@ pub struct Out {
     /// Lines for the debug log only.
     pub notes: Vec<String>,
 }
+/// The report is made to be sent to somebody, so passwords and tokens in launch options and command lines are taken out:
+/// "-netconpassword abc" becomes "-netconpassword (hidden)". Every finding and table cell goes through here.
+fn hide_secrets(text: String) -> String {
+    const WORDS: &[&str] = &["password", "passwd", "token", "secret", "apikey", "api-key", "api_key", "setsteamaccount"];
+    let low = text.to_ascii_lowercase();
+    if !WORDS.iter().any(|w| low.contains(w)) {
+        return text;
+    }
+    let b = low.as_bytes();
+    let (mut out, mut done, mut from) = (String::new(), 0, 0);
+    while let Some(end) = WORDS.iter().filter_map(|w| low[from..].find(w).map(|i| from + i + w.len())).min() {
+        from = end;
+        // The rest of the name, like "_file" or a closing quote, then what stands between it and the value.
+        let name = end + b[end..].iter().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'"' | b'\'')).count();
+        let gap = b[name..].iter().take_while(|c| matches!(c, b' ' | b'=' | b':')).count();
+        let start = low[..end].rfind([' ', '"', '\'', ';', '?', '&', '=', ',', '\t']).map_or(0, |i| i + 1);
+        // Only options ("-password x", "+password x"), console lines ("password x") and "token=x" have a value; "password list.txt" in a path has none.
+        let option = b[start..].first().is_some_and(|c| matches!(c, b'-' | b'+' | b'/')) || (low[start..name] == *"password" && low[..start].trim_end().ends_with(';'));
+        if gap == 0 || !(option || b[name..name + gap].iter().any(|c| *c != b' ')) {
+            continue;
+        }
+        let at = name + gap;
+        let len = match b.get(at) {
+            Some(q @ (b'"' | b'\'')) => b[at + 1..].iter().position(|c| c == q).map_or(b.len() - at, |i| i + 2),
+            _ => b[at..].iter().take_while(|c| !matches!(c, b' ' | b'&' | b';' | b'"' | b'\'' | b',' | b'\r' | b'\n')).count(),
+        };
+        let value = &low[at..at + len];
+        // Another option means there was no value, and a path is no password but may be worth reading.
+        if len == 0 || value.starts_with(['-', '+']) || value.contains(":\\") || value == "(hidden)" {
+            continue;
+        }
+        out.push_str(&text[done..at]);
+        out.push_str("(hidden)");
+        done = at + len;
+        from = done;
+    }
+    out.push_str(&text[done..]);
+    out
+}
 impl Out {
     pub fn add(&mut self, level: Level, check: &str, title: impl Into<String>, detail: impl Into<String>, when: Ft) {
-        self.findings.push(Finding { level, check: check.into(), title: title.into(), detail: detail.into(), when });
+        self.findings.push(Finding { level, check: check.into(), title: title.into(), detail: hide_secrets(detail.into()), when });
     }
-    pub fn section(&mut self, name: impl Into<String>, cols: &[&'static str], rows: Vec<Vec<String>>) {
+    pub fn section(&mut self, name: impl Into<String>, cols: &[&'static str], mut rows: Vec<Vec<String>>) {
+        for cell in rows.iter_mut().flatten() {
+            *cell = hide_secrets(std::mem::take(cell));
+        }
         self.sections.push(Section { name: name.into(), cols: cols.to_vec(), rows });
     }
     pub fn skip(&mut self, check: &str, why: impl Into<String>) {
@@ -609,4 +651,31 @@ pub fn run(o: &Options, progress: &Mutex<Progress>, log: &(dyn Fn(&str) + Sync))
         timings.push(Timing { name: list[i].name, secs, result });
     }
     Scan { ctx, out: all, timings, secs: begun.elapsed().as_secs_f64(), failed }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secrets() {
+        for (a, b) in [
+            ("App 730: -novid -netconport 27099 -netconpassword ab12 -high", "App 730: -novid -netconport 27099 -netconpassword (hidden) -high"),
+            ("+rcon_password \"a b\" +map de_dust2", "+rcon_password (hidden) +map de_dust2"),
+            ("connect 1.2.3.4; password abc", "connect 1.2.3.4; password (hidden)"),
+            ("+sv_setsteamaccount ABC", "+sv_setsteamaccount (hidden)"),
+            ("curl https://x.y/a?token=abc&b=2 -o z.exe", "curl https://x.y/a?token=(hidden)&b=2 -o z.exe"),
+            ("$env:API_KEY='abc'; x", "$env:API_KEY=(hidden); x"),
+            ("{\"accessToken\":\"abc\"}", "{\"accessToken\":(hidden)}"),
+            ("--accessToken é1 --password", "--accessToken (hidden) --password"),
+            // Nothing to hide.
+            ("C:\\Users\\a\\password list.txt", "C:\\Users\\a\\password list.txt"),
+            ("C:\\x\\token-grabber.exe | 2026", "C:\\x\\token-grabber.exe | 2026"),
+            ("-password -insecure", "-password -insecure"),
+            ("app.exe -tokenfile C:\\cheat.exe", "app.exe -tokenfile C:\\cheat.exe"),
+            ("KeePassword.exe ran 2 time(s)", "KeePassword.exe ran 2 time(s)"),
+        ] {
+            assert_eq!(hide_secrets(a.into()), b);
+        }
+    }
 }

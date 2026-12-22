@@ -22,7 +22,7 @@ A screenshare scanner for Counter-Strike (CS:GO legacy and CS2) and Minecraft Ja
 
 1. Download the zip from [Releases](https://github.com/Plyxen/ss-rice/releases/latest) and unpack it.
 2. Start `ss-rice.exe`, pick the game and click **agree and scan as administrator**. Without administrator rights it skips deleted files, Prefetch and several other records.
-3. When it says **done**, click **show files** and send the `.html` and the `.log`.
+3. When it says **done**, click **copy report** and paste it into the chat with Ctrl+V. That sends two files, the `.html` and the `.log`. **show files** opens their folder instead.
 
 The exe is not signed, so Windows may warn about it. If it is blocked altogether, the folder `If ss-rice.exe is blocked` holds an older PowerShell version. It only knows Counter-Strike, is slower, flags more harmless files and has the old look.
 
@@ -40,6 +40,8 @@ The report holds personal data: account names, file names, programs used and whe
 - Websites looked up or visited, and downloads. The browser history is searched on the PC, and only cheat sites, cheat forums and cheat downloads go into the report
 - Counter-Strike: Steam accounts used on the PC, and the game folder
 - Minecraft: mods, texture packs (also a renamed x-ray pack), files the running game has open, game versions, game logs, and the names of the accounts in the launchers. Login tokens are never written down
+
+Passwords and tokens in launch options and command lines are replaced with `(hidden)` in the report.
 
 It also looks for tricks that hide a cheat: programs inside another file (NTFS data streams), DLLs Windows is told to load, blocked folders, wiped or blocked records, mods swapped during the game, Java agents, blocked websites of screenshare tools, memory editors used to wipe traces, programs started through WMI, and programs that do not end in `.exe`.
 
