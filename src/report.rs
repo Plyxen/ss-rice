@@ -74,13 +74,13 @@ pub const KINDS: &[(&str, &str)] = &[
 pub const CATEGORIES: &[&str] = &["Cheat traces", "Programs run", "Files", "Accounts", "Windows"];
 pub fn category(section: &str) -> usize {
     let any = |v: &[&str]| v.iter().any(|x| section.starts_with(x));
-    if any(&["ExLoader", "Cheat folders", "Folders in the game", "Game mem", "Game mod", "Processes holding", "Overlay windows", "File and folder name", "Files inside", "Program contents", "Programs that rename", "Input macros", "Memory of unsigned", "Crash reports: files", "Cheat hardware"]) {
+    if any(&["ExLoader", "Cheat folders", "Folders in the game", "Game mem", "Game mod", "Processes holding", "Overlay windows", "File and folder name", "Files inside", "Program contents", "Programs that rename", "Input macros", "Memory of unsigned", "Crash reports: files", "Cheat hardware", "Minecraft process", "Minecraft memory", "Minecraft mods", "Hidden data streams", "Injection settings", "Browser history: visits", "Browser history: downloads"]) {
         0
-    } else if any(&["Running programs", "Prefetch", "BAM", "UserAssist", "Program name caches", "Process memory", "Registry traces", "Other execution", "PCA", "Shimcache", "Startup programs", "File dialogs", "Taskbar", "Crash reports: other"]) {
+    } else if any(&["Running programs", "Prefetch", "BAM", "UserAssist", "Program name caches", "Process memory", "Registry traces", "Other execution", "PCA", "Shimcache", "Startup programs", "File dialogs", "Taskbar", "Crash reports: other", "Windows activity", "Folders, searches", "Script and task", "Minecraft logs"]) {
         1
     } else if any(&["Recycle Bin", "USN journal", "Download origins", "Programs stored", "Game folder"]) {
         2
-    } else if any(&["Steam"]) {
+    } else if any(&["Steam", "Minecraft accounts"]) {
         3
     } else {
         4
@@ -106,6 +106,12 @@ const TIMELINE: &[(&str, &str, &str, &str, &str)] = &[
     ("ExLoader: cheats launched", "LastLaunch", "Cheat", "Cheat launched", "run"),
     ("ExLoader: cheats downloaded", "Downloaded", "Cheat", "Cheat downloaded", "file"),
     ("Steam accounts", "LastLogin", "PersonaName", "Steam login", "note"),
+    ("Windows activity history", "LastUsed", "Program", "Program in use", "run"),
+    ("Browser history: visits", "LastVisit", "Site", "Website visited", "note"),
+    ("Browser history: downloads", "When", "File", "Downloaded", "file"),
+    ("Script and task logs", "When", "What", "Script or task", "run"),
+    ("Minecraft mods and", "Added", "File", "Mod added", "file"),
+    ("Minecraft logs", "When", "Log", "Minecraft log written", "note"),
     ("USB storage", "LastConnected", "Device", "Device connected", "dev"),
     ("Download origins", "Downloaded", "File", "Downloaded", "file"),
     ("Other execution traces", "When", "Name", "Execution trace", "run"),
@@ -398,7 +404,7 @@ fn strip_svg(r: &Report) -> String {
     }
     for t in &r.game_starts {
         let x = (t - r.since) as f64 / (r.now - r.since).max(1) as f64 * w;
-        let _ = write!(h, "<path d=\"M{x:.1} 10V86\" class=g /><text x={:.1} y=9 text-anchor={}>CS {}</text>", x, if x > w - 60.0 { "end" } else { "start" }, &fmt(*t)[11..16]);
+        let _ = write!(h, "<path d=\"M{x:.1} 10V86\" class=g /><text x={:.1} y=9 text-anchor={}>game {}</text>", x, if x > w - 60.0 { "end" } else { "start" }, &fmt(*t)[11..16]);
     }
     let _ = write!(h, "<text x=0 y=109>{}</text><text x=960 y=109 text-anchor=end>{}</text></svg>", &fmt(r.since)[..16], &fmt(r.now)[..16]);
     h
@@ -443,7 +449,7 @@ pub fn html(r: &Report) -> String {
     for (l, n) in [High, Medium, Info].iter().zip(r.counts) {
         let _ = write!(h, "<button class={0} data-go={0}><b>{n}</b>{0}</button>", l.name());
     }
-    let _ = write!(h, "</div><fieldset><legend>Last {} hours</legend>{}<p class=now></p><p class=key><span class=e></span>programs, files and devices<span class=h></span>High finding<span class=d></span>Medium finding<span class=g></span>CS started</p><p class=read>Click a bar to see what happened, or drag over several</p><div id=pick hidden></div></fieldset>", r.hours, strip_svg(r));
+    let _ = write!(h, "</div><fieldset><legend>Last {} hours</legend>{}<p class=now></p><p class=key><span class=e></span>programs, files and devices<span class=h></span>High finding<span class=d></span>Medium finding<span class=g></span>Game started</p><p class=read>Click a bar to see what happened, or drag over several</p><div id=pick hidden></div></fieldset>", r.hours, strip_svg(r));
     let top: Vec<(usize, &Group)> = r.groups.iter().enumerate().filter(|g| g.1.level == High).take(10).collect();
     if !top.is_empty() {
         h += "<fieldset><legend>What stands out</legend><ul class=top>";

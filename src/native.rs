@@ -293,6 +293,65 @@ pub fn words_in_process(pid: u32, words: &Words, limit: Duration, mut budget: us
     Ok((found, true))
 }
 
+/// Collects the different names that follow each prefix in the memory of a program, at most 60 per prefix.
+/// Gives the names, whether everything was read, and how many MB were.
+pub fn names_in_process(pid: u32, prefixes: &[&str], limit: Duration) -> Result<(Vec<HashSet<String>>, bool, usize), String> {
+    let h = open_process(pid, VM_ACCESS)?;
+    let end = Instant::now() + limit;
+    const CHUNK: usize = 4 << 20;
+    const OVER: usize = 256;
+    let mut todo = vec![];
+    for m in regions(&h).filter(|m| m.State == MEM_COMMIT && readable(m.Protect) && m.Type != MEM_IMAGE) {
+        for off in (0..m.RegionSize).step_by(CHUNK) {
+            // Each piece reaches a little into the next, so a name on the border is not lost.
+            todo.push((m.BaseAddress as usize + off, (CHUNK + OVER).min(m.RegionSize - off)));
+        }
+    }
+    let mut first = vec![vec![]; 256];
+    for (i, p) in prefixes.iter().enumerate() {
+        first[p.as_bytes()[0] as usize].push(i);
+    }
+    let found = std::sync::Mutex::new(vec![HashSet::new(); prefixes.len()]);
+    let (next, read) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| {
+                let Ok(h) = open_process(pid, VM_ACCESS) else { return };
+                let mut buf = vec![0u8; CHUNK + OVER];
+                while Instant::now() < end {
+                    let Some((at, len)) = todo.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { break };
+                    let n = read_mem(&h, *at, &mut buf[..*len]);
+                    read.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+                    for (i, c) in buf[..n].iter().enumerate() {
+                        for &k in &first[*c as usize] {
+                            let p = prefixes[k].as_bytes();
+                            if !buf[i..n].starts_with(p) {
+                                continue;
+                            }
+                            let rest = &buf[i + p.len()..n.min(i + p.len() + 80)];
+                            let z = rest.iter().position(|c| !(c.is_ascii_alphanumeric() || b"_/$".contains(c))).unwrap_or(rest.len());
+                            let mut f = found.lock().unwrap();
+                            if z > 1 && f[k].len() < 60 {
+                                f[k].insert(String::from_utf8_lossy(&rest[..z]).into_owned());
+                            }
+                        }
+                    }
+                }
+            });
+        }
+    });
+    let whole = next.into_inner() >= todo.len();
+    Ok((found.into_inner().unwrap(), whole, read.into_inner() >> 20))
+}
+pub fn sha1(b: &[u8]) -> String {
+    use windows_sys::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA1_ALG_HANDLE};
+    let mut out = [0u8; 20];
+    if unsafe { BCryptHash(BCRYPT_SHA1_ALG_HANDLE, null(), 0, b.as_ptr(), b.len() as u32, out.as_mut_ptr(), 20) } != 0 {
+        return String::new();
+    }
+    out.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 // ---------------------------------------------------------------- program paths in system processes
 #[derive(Default)]
 pub struct PathReport {
@@ -637,7 +696,7 @@ pub fn read_usn(drive: &str, since: Ft, limit: Duration) -> UsnReport {
 fn read_usn_with(drive: &str, since: Ft, limit: Duration, piece: u64, unprivileged: bool) -> UsnReport {
     const MOST: usize = 20000;
     let began = Instant::now();
-    const PROGRAMS: &[&str] = &[".exe", ".dll", ".sys", ".scr"];
+    let programs: &[&str] = if sigs::game() == sigs::Game::Minecraft { &[".exe", ".dll", ".sys", ".scr", ".jar"] } else { &[".exe", ".dll", ".sys", ".scr"] };
     let mut rep = UsnReport::default();
     unsafe {
         let mut code = 0x900BBu32;
@@ -751,7 +810,7 @@ fn read_usn_with(drive: &str, since: Ft, limit: Duration, piece: u64, unprivileg
                         bins.push((when, parent));
                     }
                     let e = ext_of(&name);
-                    let wanted = if is_dir { sigs::test_name(&name).is_some() } else { sigs::EXTS.contains(&e.as_str()) || e == ".pf" };
+                    let wanted = if is_dir { sigs::test_name(&name).is_some() } else { sigs::exts().contains(&e.as_str()) || e == ".pf" };
                     if sigs::has_strong(&name) {
                         change = Some(Change::Deleted);
                         strong = true;
@@ -761,7 +820,7 @@ fn read_usn_with(drive: &str, since: Ft, limit: Duration, piece: u64, unprivileg
                 } else if reason & 0x2000 != 0 && closed {
                     if let Some(prev) = old.remove(&frn) {
                         let lost = !is_dir
-                            && ((PROGRAMS.contains(&ext_of(&prev).as_str()) && !PROGRAMS.contains(&ext_of(&name).as_str())) || invisible(&name));
+                            && ((programs.contains(&ext_of(&prev).as_str()) && !programs.contains(&ext_of(&name).as_str())) || invisible(&name));
                         strong = prev != name && (sigs::has_strong(&prev) || sigs::has_strong(&name));
                         if strong || (prev != name && recent && lost) {
                             change = Some(Change::Renamed);
@@ -771,7 +830,7 @@ fn read_usn_with(drive: &str, since: Ft, limit: Duration, piece: u64, unprivileg
                 }
                 // An existing program whose content was overwritten in place (not a new download).
                 if change.is_none() && closed && recent && !is_dir && reason & 0x7 != 0 && reason & 0x3300 == 0
-                    && PROGRAMS.contains(&ext_of(&name).as_str()) && replaced.insert(frn)
+                    && programs.contains(&ext_of(&name).as_str()) && replaced.insert(frn)
                 {
                     change = Some(Change::Replaced);
                 }
@@ -829,12 +888,17 @@ mod tests {
     #[test]
     #[ignore]
     fn other_drives() {
-        for d in ["D:", "E:"] {
-            for hours in [24, 24] {
-                let r = read_usn_with(d, win::now() - hours * win::HOUR, Duration::from_secs(40), 64 << 20, true);
-                println!("{d} records {} MB {} first {} seconds {:.2} error '{}' skipped KB {} cut {} {}", r.records, r.bytes >> 20, win::fmt(r.first), r.seconds, r.error, r.skipped >> 10, r.cut_recent, r.cut_old);
+        // Different drives do not slow each other down.
+        std::thread::scope(|s| {
+            for d in ["D:", "E:"] {
+                s.spawn(move || {
+                    for hours in [24, 24] {
+                        let r = read_usn_with(d, win::now() - hours * win::HOUR, Duration::from_secs(40), 64 << 20, true);
+                        println!("{d} records {} MB {} first {} seconds {:.2} error '{}' skipped KB {} cut {} {}", r.records, r.bytes >> 20, win::fmt(r.first), r.seconds, r.error, r.skipped >> 10, r.cut_recent, r.cut_old);
+                    }
+                });
             }
-        }
+        });
     }
     /// Reads the real journal of C: without administrator rights (names stay hidden, everything else is there).
     #[test]

@@ -366,6 +366,7 @@ pub fn expand(s: &str) -> String {
 #[derive(Clone, Default)]
 pub struct Proc {
     pub pid: u32,
+    pub parent: u32,
     pub name: String,
     pub path: String,
     pub started: Ft,
@@ -381,7 +382,7 @@ pub fn processes() -> Vec<Proc> {
         e.dwSize = size_of::<PROCESSENTRY32W>() as u32;
         let mut ok = Process32FirstW(snap, &mut e);
         while ok != 0 {
-            let mut p = Proc { pid: e.th32ProcessID, name: from_w(&e.szExeFile), ..Default::default() };
+            let mut p = Proc { pid: e.th32ProcessID, parent: e.th32ParentProcessID, name: from_w(&e.szExeFile), ..Default::default() };
             let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p.pid);
             if !h.is_null() {
                 let mut buf = [0u16; 1024];

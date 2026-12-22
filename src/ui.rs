@@ -1,8 +1,8 @@
 // The window. Everything is drawn here and works with the left mouse button and the wheel alone,
 // because players are often checked over a remote session that passes nothing else.
 use crate::report::{self, category, column, Report, CATEGORIES, KINDS};
-use crate::scan::{Options, Progress, State, STEPS};
-use crate::sigs::Level::{self, *};
+use crate::scan::{Options, Progress, State};
+use crate::sigs::{Game, Level::{self, *}};
 use crate::theme::{self, Picture};
 use crate::win::{self, fmt, w};
 use std::cell::RefCell;
@@ -75,6 +75,7 @@ enum Tab {
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Act {
+    Pick(Game),
     Start,
     Elevate,
     Nav(Tab),
@@ -453,8 +454,15 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 const READS: &[&str] = &[
     "Running programs, and the memory of the game", "Which programs were started, and when", "Deleted, renamed and changed files", "File and folder names, and the Recycle Bin",
-    "Steam accounts used on this PC", "Drivers, startup programs and Windows logs", "Names of recently looked up websites",
+    "Opened folders, Explorer searches and typed commands", "Drivers, startup programs and Windows logs",
+    "Websites looked up or visited: only cheat sites and cheat downloads are shown",
 ];
+fn reads(g: Game) -> impl Iterator<Item = &'static str> {
+    READS.iter().copied().chain([match g {
+        Game::Cs => "Steam accounts used on this PC",
+        Game::Minecraft => "Mods, game logs, and the names of Minecraft accounts",
+    }])
+}
 
 impl App {
     fn paint(&mut self, wd: i32, h: i32) {
@@ -533,9 +541,9 @@ impl App {
             }
             x += u.px(4);
         } else {
-            let s = if self.scanning { "scanning" } else { "cs:go legacy and cs2" };
-            u.one(x, ty, wd, s, F::Body, MUTE);
-            x += u.width(s, F::Body) + u.px(10);
+            let s = if self.scanning { format!("scanning for {} cheats", low(self.o.game.short())) } else { "screenshare scanner".into() };
+            u.one(x, ty, wd, &s, F::Body, MUTE);
+            x += u.width(&s, F::Body) + u.px(10);
         }
         if self.begun.elapsed().as_millis() / 530 % 2 == 0 {
             u.fill(rc(x, ty + u.px(3), x + cell, ty + u.px(20)), SOFT);
@@ -591,20 +599,39 @@ impl App {
         let tx = x + u.px(140);
         u.logo(x, y - u.px(24), F::Logo, SOFT);
         let mut ty = y + u.px(8);
-        u.one(tx, ty, wide - u.px(140), "check this pc for cs cheats", F::Big, TEXT);
+        u.one(tx, ty, wide - u.px(140), "check this pc for cheats", F::Big, TEXT);
         ty += u.line(F::Big) + u.px(4);
-        u.wrap(tx, ty, wide - u.px(140), "For CS:GO legacy and CS2. The scan only reads: it changes nothing and sends nothing anywhere.", F::Body, SOFT);
-        y += u.px(150);
+        u.wrap(tx, ty, wide - u.px(140), "The scan only reads: it changes nothing and sends nothing anywhere.", F::Body, SOFT);
+        y += u.px(128);
+        // The game decides which cheats and which checks a scan looks for.
+        let (cw, ch) = ((wide - u.px(12)) / 2, u.px(62));
+        for (i, (g, name, about)) in [(Game::Cs, "counter-strike", "CS:GO legacy and CS2"), (Game::Minecraft, "minecraft", "Java Edition, any launcher")].into_iter().enumerate() {
+            let l = x + i as i32 * (cw + u.px(12));
+            let r = rc(l, y, l + cw, y + ch);
+            let (hot, on) = (u.hit(r, Act::Pick(g)), self.o.game == g);
+            u.round(r, 3, if on { SEL } else if hot { 0x20FFFFFF } else { 0x0AFFFFFF });
+            if !on {
+                u.outline(r, 3, EDGE);
+            }
+            u.one(l + u.px(18), y + u.px(11), cw, name, F::Bold, if on { INK } else { TEXT });
+            u.one(l + u.px(18), y + u.px(33), cw, about, F::Body, if on { 0x444444 } else { MUTE });
+            if on {
+                u.right(l + cw - u.px(18), y + u.px(11), "[x]", F::Bold, INK);
+            } else {
+                u.right(l + cw - u.px(18), y + u.px(11), "[ ]", F::Bold, FAINT);
+            }
+        }
+        y += ch + u.px(28);
         let first = y;
-        y += u.px(20);
-        for r in READS {
+        y += u.px(18);
+        for r in reads(self.o.game) {
             u.one(x + u.px(18), y, u.px(20), "-", F::Body, FAINT);
             u.one(x + u.px(36), y, wide - u.px(50), r, F::Body, SOFT);
-            y += u.px(25);
+            y += u.px(23);
         }
-        y += u.px(12);
+        y += u.px(10);
         u.shelf(rc(x, first, x + wide, y), "what it reads");
-        y += u.px(28);
+        y += u.px(26);
         let first = y;
         y += u.px(20);
         y += u.wrap(x + u.px(18), y, wide - u.px(36), &format!("{}. It stays on this PC until you send it to someone.", self.o.out_dir.display()), F::Body, SOFT) + u.px(14);
@@ -648,18 +675,18 @@ impl App {
         }
         y += u.px(30);
         let done = p.steps.iter().filter(|s| !matches!(s.state, State::Waiting | State::Running)).count();
-        u.one(m, y, wd - 2 * m, &format!("{done} of {} checks done", STEPS.len()), F::Body, SOFT);
+        u.one(m, y, wd - 2 * m, &format!("{done} of {} checks done", p.list.len()), F::Body, SOFT);
         u.right(wd - m, y, &report::span(p.begun.elapsed().as_secs_f64()), F::Body, SOFT);
         y += u.px(38);
         // As many columns as fit, so every step stays on screen.
         let rh = u.px(24);
-        let ncol = (STEPS.len() as i32 * rh + h - y - 1) / (h - y - u.px(8)).max(rh);
+        let ncol = (p.list.len() as i32 * rh + h - y - 1) / (h - y - u.px(8)).max(rh);
         let ncol = ncol.clamp(2, 4);
-        let per = (STEPS.len() as i32 + ncol - 1) / ncol;
+        let per = (p.list.len() as i32 + ncol - 1) / ncol;
         let gap = u.px(16);
         let cw = (wd - 2 * m + gap) / ncol;
         let cell = u.width("0", F::Body);
-        for (i, (s, st)) in STEPS.iter().zip(&p.steps).enumerate() {
+        for (i, (s, st)) in p.list.iter().zip(&p.steps).enumerate() {
             let (cx, cy) = (m + i as i32 / per * cw, y + i as i32 % per * rh);
             let (c, side) = match st.state {
                 State::Waiting => (FAINT, String::new()),
@@ -751,7 +778,7 @@ impl App {
         for t in &r.game_starts {
             let gx = ix + ((t - r.since) as f64 / (r.now - r.since).max(1) as f64 * iw as f64) as i32;
             u.fill(rc(gx, y - u.px(4), gx + u.px(2), y + tall), OK);
-            let label = format!("cs {}", &fmt(*t)[11..16]);
+            let label = format!("game {}", &fmt(*t)[11..16]);
             let lw = u.width(&label, F::Small);
             let lx = gx.min(ix + iw - lw);
             if lx >= free {
@@ -771,7 +798,7 @@ impl App {
         }
         y += u.px(22);
         let mut kx = ix;
-        for (c, s) in [(BAR, "programs, files and devices"), (HIGH, "high finding"), (MED, "medium finding"), (OK, "cs started")] {
+        for (c, s) in [(BAR, "programs, files and devices"), (HIGH, "high finding"), (MED, "medium finding"), (OK, "game started")] {
             u.fill(rc(kx, y + u.px(5), kx + u.px(10), y + u.px(15)), c);
             let lw = u.width(s, F::Small);
             u.one(kx + u.px(16), y, lw + 2, s, F::Small, MUTE);
@@ -1182,6 +1209,7 @@ impl App {
             s.row = None;
         };
         match a {
+            Act::Pick(g) => self.o.game = g,
             Act::Start => return Later::Scan,
             Act::Elevate => return Later::Elevate,
             Act::Again => {
@@ -1321,7 +1349,7 @@ fn begin_scan(hwnd: HWND) {
         a.scanning = true;
         a.shown = 0.0;
         a.note.clear();
-        a.progress = Arc::new(Mutex::new(Progress::new()));
+        a.progress = Arc::new(Mutex::new(Progress::new(a.o.game)));
         a.u.scroll = Default::default();
         (a.o.clone(), a.progress.clone())
     }) else { return };
@@ -1368,7 +1396,7 @@ fn elevate(hwnd: HWND) {
         // A backslash before the closing quote would swallow the quote.
         dir.push('\\');
     }
-    let args = format!("-Yes -Hours {} -OutDir \"{dir}\" -FromSid {}", o.hours, win::my_sid());
+    let args = format!("-Yes -Game {} -Hours {} -OutDir \"{dir}\" -FromSid {}", o.game.code(), o.hours, win::my_sid());
     let ok = unsafe { ShellExecuteW(hwnd, w("runas").as_ptr(), w(&exe).as_ptr(), w(&args).as_ptr(), null(), SW_SHOWNORMAL) } as usize > 32;
     if ok {
         unsafe { DestroyWindow(hwnd) };
@@ -1587,8 +1615,9 @@ pub fn run(o: Options, start: bool) {
         let k = GetDpiForWindow(hwnd).max(96) as f32 / 96.0;
         let mut u = Ui { dc: null_mut(), k, fonts: vec![], other: vec![], own: theme::load_fonts(), picture: Picture::load(), backdrop: (null_mut(), 0, 0), hits: vec![], mouse: (-1, -1), clip: zeroed(), scroll: Default::default() };
         u.make_fonts();
+        let game = o.game;
         let app = App {
-            u, o, admin: win::is_admin(), note: String::new(), scanning: false, shown: 0.0, progress: Arc::new(Mutex::new(Progress::new())), rep: None,
+            u, o, admin: win::is_admin(), note: String::new(), scanning: false, shown: 0.0, progress: Arc::new(Mutex::new(Progress::new(game))), rep: None,
             tab: Tab::Summary, level: None, kind: "", open: HashSet::new(), section: 0, row: None, rows: vec![], cols: (usize::MAX, 0, vec![]), drag: None, down: None, span: None, anchor: None, strip: zeroed(), zoomed: false, begun: Instant::now(),
         };
         APP.with(|a| *a.borrow_mut() = Some(app));

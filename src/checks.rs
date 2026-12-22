@@ -35,12 +35,12 @@ pub fn list(dir: impl AsRef<Path>) -> Vec<(String, PathBuf, fs::Metadata)> {
     let Ok(rd) = fs::read_dir(dir) else { return vec![] };
     rd.flatten().filter_map(|e| Some((e.file_name().to_string_lossy().into_owned(), e.path(), e.metadata().ok()?))).collect()
 }
-fn files_with(dir: impl AsRef<Path>, ext: &str) -> Vec<(String, PathBuf, fs::Metadata)> {
+pub fn files_with(dir: impl AsRef<Path>, ext: &str) -> Vec<(String, PathBuf, fs::Metadata)> {
     list(dir).into_iter().filter(|x| x.2.is_file() && ext_of(&x.0) == ext).collect()
 }
 /// Goes through folders on several threads. `visit` sees every entry and says whether to go into a folder.
 /// Returns false when the time ran out.
-fn walk(roots: Vec<(PathBuf, u32)>, limit: Duration, visit: impl Fn(&str, &Path, &fs::Metadata) -> bool + Sync) -> bool {
+pub fn walk(roots: Vec<(PathBuf, u32)>, limit: Duration, visit: impl Fn(&str, &Path, &fs::Metadata) -> bool + Sync) -> bool {
     struct Work {
         queue: VecDeque<(PathBuf, u32)>,
         seen: HashSet<String>,
@@ -89,10 +89,10 @@ fn walk(roots: Vec<(PathBuf, u32)>, limit: Duration, visit: impl Fn(&str, &Path,
     });
     !late.load(Relaxed)
 }
-fn is_link(m: &fs::Metadata) -> bool {
+pub fn is_link(m: &fs::Metadata) -> bool {
     m.file_attributes() & 0x400 != 0
 }
-fn text_of(b: &[u8]) -> String {
+pub fn text_of(b: &[u8]) -> String {
     if b.starts_with(&[0xFF, 0xFE]) {
         utf16_bytes(&b[2..])
     } else {
@@ -115,7 +115,7 @@ pub fn quiet(o: &mut Out, check: &str, what: &str, mut paths: Vec<String>, why: 
 pub fn newest_first(rows: &mut Rows) {
     rows.sort_by(|a, b| b[0].cmp(&a[0]));
 }
-fn cut(s: &str, n: usize) -> String {
+pub fn cut(s: &str, n: usize) -> String {
     if s.chars().count() > n {
         s.chars().take(n).collect::<String>() + " ..."
     } else {
@@ -156,6 +156,7 @@ pub fn system(c: &Ctx, o: &mut Out) {
         o.skip("System", "The administrator account used for the scan is not the account the player is signed in with. Checks of the player's own settings, history and folders looked at the administrator's account instead.");
     }
     o.section("System", &["Item", "Value"], vec![
+        row!["Checked for", c.game.name()],
         row!["Computer", env("COMPUTERNAME")],
         row!["User", env("USERNAME")],
         row!["Windows", format!("{name} {} (build {build}.{})", t("DisplayVersion"), t("UBR")).replace("  ", " ")],
@@ -171,7 +172,7 @@ pub fn system(c: &Ctx, o: &mut Out) {
     ]);
 }
 
-const NOT_RUNNING: &str = "CS is not running.";
+const NOT_RUNNING: &str = "The game is not running.";
 
 pub fn game_process(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "Game process";
@@ -237,7 +238,7 @@ pub fn game_memory(c: &Ctx, o: &mut Out) {
     if games.is_empty() {
         return o.skip(CHECK, NOT_RUNNING);
     }
-    let mut words: Vec<&str> = sigs::STRONG.to_vec();
+    let mut words: Vec<&str> = sigs::strong_words();
     let markers = words.len();
     words.extend(sigs::MEM_MARKERS);
     let stub = words.len();
@@ -365,6 +366,8 @@ pub fn game_handles(c: &Ctx, o: &mut Out) {
                 // A tool with memory access to the running game is worth a question, whoever signed it.
                 let l = if memory { l.min(Medium) } else { l };
                 o.add(l, CHECK, matches("Process holding a handle to the game", &h), format!("{shown}{note}, access: {access}"), p.started);
+            } else if memory && !p.path.is_empty() && !s.known() && pid == g.parent {
+                o.add(Info, CHECK, "The unsigned program that started the game has access to its memory", format!("{shown}. Windows gives this access to whatever starts a program; launchers look like this."), p.started);
             } else if memory && !p.path.is_empty() && !s.known() {
                 o.add(Medium, CHECK, "Unsigned process holds a memory-access handle to the game", format!("{shown} (signature: {}), access: {access}", s.status), p.started);
             } else if memory && p.path.is_empty() {
@@ -382,6 +385,9 @@ pub fn running(c: &Ctx, o: &mut Out) {
     c.sigs.warm(&list.iter().map(|p| p.path.clone()).collect::<Vec<_>>());
     let (mut rows, mut plain) = (vec![], vec![]);
     for p in list {
+        if crate::bypass::from_stream(&p.path) {
+            o.add(High, CHECK, "A program is running out of a hidden data stream", &p.path[..], p.started);
+        }
         let s = c.sig(&p.path);
         if !s.known() && !c.dev(&p.path) {
             // What it holds is looked at later, whatever it is called.
@@ -881,7 +887,8 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
     all.sort_by(|a, b| b.times[0].cmp(&a.times[0]));
 
     // When the game was started, from its own entries (works after the game was closed too).
-    let is_game = |e: &Entry| has(&["CSGO.EXE", "CS2.EXE"], &e.exe.to_uppercase());
+    let mc = c.game == sigs::Game::Minecraft;
+    let is_game = |e: &Entry| if mc { e.exe.eq_ignore_ascii_case("javaw.exe") } else { has(&["CSGO.EXE", "CS2.EXE"], &e.exe.to_uppercase()) };
     let mut starts_: Vec<Ft> = all.iter().filter(|e| is_game(e)).flat_map(|e| e.times.clone()).collect();
     starts_.sort_unstable_by(|a, b| b.cmp(a));
     let recent: Vec<Ft> = starts_.iter().copied().filter(|t| *t >= c.since).collect();
@@ -890,7 +897,7 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
     if let Some(first) = recent.last() {
         // Loaders are usually started shortly before the game, so the session window opens 30 minutes early.
         focus = first - 30 * MIN;
-        o.add(Info, CHECK, format!("The game was started {} time(s) in the scan window", recent.len()),
+        o.add(Info, CHECK, format!("{} {} time(s) in the scan window", if mc { "Java, which runs the game, was started" } else { "The game was started" }, recent.len()),
             format!("At {}. Programs that ran from {} on are checked more strictly.", recent.iter().map(|t| fmt_clock(*t)).collect::<Vec<_>>().join(", "), fmt(focus)), recent[0]);
     } else if let Some(t) = starts_.first() {
         o.add(Info, CHECK, "The game was not started in the scan window", format!("Last start on record: {}.", fmt(*t)), *t);
@@ -921,6 +928,18 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
             o.add(l, CHECK, matches("Program that ran", &h), format!("{shown}{s} (ran {} time(s), first seen {}){}", e.runs, fmt(e.first), gone_text(gone)), last);
             note = format!("name match: {}", h.word);
         }
+        // Windows' own tools can start code from any file; the file they opened gives it away.
+        if in_window && c.in_windows(&e.path) && has(&["RUNDLL32.EXE", "REGSVR32.EXE", "MSBUILD.EXE", "INSTALLUTIL.EXE", "REGASM.EXE", "REGSVCS.EXE", "MSHTA.EXE"], &e.exe.to_uppercase()) {
+            for p in e.opened.iter().map(|p| c.prefetch_path(p)) {
+                let lib = has(&[".dll", ".cpl", ".ocx", ".hta", ".dat", ".tmp"], &ext_of(&p));
+                if lib && rooted(&p) && c.loose(&p) && !c.ordinary(&p) && !c.dev(&p) && (c.gone(&p) || !c.sig(&p).known()) {
+                    o.add(Medium, CHECK, "A Windows tool loaded a file from a user folder", format!("{} opened {p}{}. Starting a DLL this way leaves no record under its own name.", e.exe, gone_text(c.gone(&p))), last);
+                }
+            }
+        }
+        if in_window && crate::bypass::from_stream(&e.path) {
+            o.add(High, CHECK, "A program was started out of a hidden data stream", &e.path[..], last);
+        }
         if in_window && !game {
             // One toolchain is one line: grouped by install folder, at most seven parts deep.
             let folder = parent(&e.path).split('\\').take(7).collect::<Vec<_>>().join("\\");
@@ -942,6 +961,11 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
                     let s = c.sig(&e.path);
                     sig_text = s.status.into();
                     c.add_ran(&e.path, last, CHECK);
+                    // The file that ran cannot be younger than its last start.
+                    let made = fs::metadata(&e.path).map_or(0, |m| m.creation_time());
+                    if made > last + 2 * MIN && !usual && c.loose(&e.path) {
+                        pending.push(Pending { title: "The program that ran was replaced by another file afterwards", folder: folder.clone(), name: e.exe.clone(), detail: format!("{} (last start {}, this file is from {})", e.path, fmt(last), fmt(made)), when: made });
+                    }
                     if !s.known() {
                         note = "unsigned".into();
                         if in_focus && (usual || !fresh) {
@@ -989,7 +1013,17 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
             opened_rows.push(row![fmt(last), shown, status, touched.len(), sample]);
         }
         // What the game itself loaded while starting: anything unsigned, or gone since, outside Windows.
-        if game {
+        // Java unpacks unsigned libraries of the game and its mods, so only odd places count there.
+        if game && mc {
+            for p in e.opened.iter().map(|p| c.prefetch_path(p)).filter(|p| ext_of(p) == ".dll") {
+                let low = leaf(&p).to_lowercase();
+                let odd = rooted(&p) && c.loose(&p) && !c.ordinary(&p) && !["jansi", "jna", "sqlite", "lwjgl", "netty", "lib"].iter().any(|n| low.starts_with(n)) && (c.gone(&p) || !c.sig(&p).known());
+                if odd || test_name(&p).is_some_and(|h| h.level == High) {
+                    o.add(if test_name(&p).is_some_and(|h| h.level == High) { High } else { Medium }, CHECK, "Java loaded a DLL from a user folder while starting", format!("{p}{}", gone_text(c.gone(&p))), last);
+                    loaded.push(row![e.exe, p, if c.gone(&p) { "file no longer exists" } else { "not signed" }]);
+                }
+            }
+        } else if game {
             for p in &e.opened {
                 if !has(&[".dll", ".exe", ".sys", ".asi", ".ocx", ".scr", ".cpl"], &ext_of(p)) {
                     continue;
@@ -1038,10 +1072,23 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
 pub fn bam(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "BAM";
     let (mut rows, mut seen, mut plain) = (vec![], false, vec![]);
+    // The account the player is signed in with. Its record is the one somebody would wipe.
+    let player = if c.from_sid.is_empty() { my_sid() } else { c.from_sid.clone() };
+    let (mut own, mut blocked) = (0, false);
     for root in ["SYSTEM\\CurrentControlSet\\Services\\bam\\State\\UserSettings", "SYSTEM\\CurrentControlSet\\Services\\bam\\UserSettings"] {
+        for key in [root.to_string(), format!("{root}\\{player}")] {
+            let rules = crate::bypass::denied(&format!("MACHINE\\{key}"));
+            if rules > 0 {
+                blocked = true;
+                o.add(Medium, CHECK, "Access to Windows' record of started programs is refused by an extra rule", format!("HKLM\\{key} has {rules} rule(s) that deny access. Windows sets none. Without access it cannot record which programs run."), 0);
+            }
+        }
         let Some(k) = Key::open(HKLM, root) else { continue };
         for sid in k.subkeys() {
             seen = true;
+            if sid.eq_ignore_ascii_case(&player) {
+                own += k.sub(&sid).map_or(0, |s| s.values().iter().filter(|v| v.1 == 3).count());
+            }
             for (name, kind, data) in k.sub(&sid).map(|s| s.values()).unwrap_or_default() {
                 let when = sane(u64_at(&data, 0));
                 if kind != 3 || when == 0 {
@@ -1051,6 +1098,9 @@ pub fn bam(c: &Ctx, o: &mut Out) {
                 c.trace(&p);
                 let gone = c.gone(&p);
                 let recent = when >= c.since;
+                if recent && crate::bypass::from_stream(&p) {
+                    o.add(High, CHECK, "A program was started out of a hidden data stream", &p[..], when);
+                }
                 if let Some(h) = test_name(&p) {
                     let (l, s) = c.resolve(&h, &p);
                     o.add(l, CHECK, matches("Program that ran", &h), format!("{p}{s}{}", gone_text(gone)), when);
@@ -1072,6 +1122,11 @@ pub fn bam(c: &Ctx, o: &mut Out) {
     if !seen {
         o.skip(CHECK, "No BAM data found (key missing or not readable).");
     }
+    // Every program somebody uses lands here, so half an hour after a start the record of the player cannot be empty.
+    if seen && !blocked && own < 3 && c.boot > 0 && c.boot + 30 * MIN < c.now {
+        o.add(Medium, CHECK, "Windows' record of started programs is empty for this account", format!("{own} program(s) on record although the PC has been on since {}. The record was deleted, or the account was used for the first time just now.", fmt(c.boot)), 0);
+    }
+    o.note(format!("{own} programs on record for the player's account"));
     quiet(o, CHECK, "other program(s) ran recently and are gone now", plain, "Installers, updaters and compiler output come and go like this.");
     newest_first(&mut rows);
     o.section(format!("BAM: programs run in the last {} h", c.hours), &["LastRun", "Program", "FileExists"], rows);
@@ -1493,7 +1548,7 @@ pub fn registry_traces(c: &Ctx, o: &mut Out) {
 }
 
 /// Commands that wipe traces.
-fn wipes(line: &str) -> bool {
+pub fn wipes(line: &str) -> bool {
     let l = line.to_lowercase();
     let any = |v: &[&str]| v.iter().any(|x| l.contains(x));
     let svc = any(&["sysmain", "dps", "pcasvc", "eventlog", "diagtrack", "bam"]);
@@ -1516,11 +1571,11 @@ pub fn other_traces(c: &Ctx, o: &mut Out) {
         let hit = test_name(name);
         let e = ext_of(name);
         if let Some(h) = &hit {
-            if !strict || h.level == High || e.is_empty() || has(sigs::EXTS, &e) {
+            if !strict || h.level == High || e.is_empty() || has(sigs::exts(), &e) {
                 o.add(c.resolve(h, name).0, CHECK, matches(title, h), name, when);
             }
         }
-        if (!strict && hit.is_some()) || (when >= c.since && (!strict || has(sigs::EXTS, &e))) {
+        if (!strict && hit.is_some()) || (when >= c.since && (!strict || has(sigs::exts(), &e))) {
             rows.push(row![fmt(when), src, name]);
         }
     };
@@ -1556,7 +1611,8 @@ pub fn contents(c: &Ctx, o: &mut Out) {
         o.skip(CHECK, "No program outside Windows and Program Files is on record as run in the scan window, so there was nothing to read.");
     }
     let own = std::env::current_exe().ok().and_then(|p| fs::read(p).ok()).unwrap_or_default();
-    let groups = [sigs::OFFSETS, sigs::INTERFACES, sigs::FEATURES, sigs::TARGETS, sigs::MEMORY_API];
+    let [g1, g2, g3, g4] = sigs::groups();
+    let groups = [g1, g2, g3, g4, sigs::MEMORY_API];
     let words: Vec<&str> = groups.concat();
     let finder = Words::new(&words);
     let end = Instant::now() + Duration::from_secs(40);
@@ -1671,7 +1727,7 @@ pub fn recycle_bin(c: &Ctx, o: &mut Out) {
                     o.add(c.resolve(h, &orig).0, CHECK, matches("Deleted item", h), &orig[..], when);
                 } else if recent && sigs::is_program(&orig) && c.was_run(&orig) && !c.dev(&orig) && !c.ordinary(&orig) {
                     o.add(Medium, CHECK, "A program that had been started was deleted in the scan window", &orig[..], when);
-                } else if recent && has(sigs::EXTS, &ext_of(&orig)) {
+                } else if recent && has(sigs::exts(), &ext_of(&orig)) {
                     plain.push(orig.clone());
                 }
                 if recent || hit.is_some() {
@@ -1689,6 +1745,7 @@ pub fn usn(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "USN journal";
     let (mut rows, mut journals, mut pf, mut pending, mut plain) = (vec![], vec![], vec![], vec![], vec![]);
     let mut seen = HashSet::new();
+    let playing = if c.game == sigs::Game::Minecraft { c.games().iter().map(|g| g.started).filter(|t| *t > 0).min().unwrap_or(0) } else { 0 };
     let list: Vec<&Drive> = c.fixed_drives().filter(|d| d.ntfs).collect();
     let reports: Vec<_> = std::thread::scope(|s| {
         let hs: Vec<_> = list.iter().map(|d| (d.letter.clone(), s.spawn(|| read_usn(&d.letter, c.since, Duration::from_secs(90))))).collect();
@@ -1777,7 +1834,7 @@ pub fn usn(c: &Ctx, o: &mut Out) {
                     o.add(c.resolve(h, exe).0, CHECK, matches("Deleted Prefetch entry", h), &it.name[..], it.when);
                 }
                 listed = recent;
-            } else if let Some(h) = hit.filter(|h| h.level == High || it.is_dir || it.change == Change::Renamed || has(sigs::EXTS, &e)) {
+            } else if let Some(h) = hit.filter(|h| h.level == High || it.is_dir || it.change == Change::Renamed || has(sigs::exts(), &e)) {
                 // A clip or picture named after a cheat is a recording, not a program.
                 let media = !it.is_dir && has(sigs::MEDIA, &e);
                 // Replaced files still exist, so their signature counts; a folder with an everyday word says nothing.
@@ -1786,9 +1843,16 @@ pub fn usn(c: &Ctx, o: &mut Out) {
                 let l = if l == Medium && vendor.contains(&it.name.to_lowercase()) { Info } else { l };
                 o.add(if media { Info } else { l }, CHECK, format!("{}: name matches '{}'", upper1(kind), h.word), format!("{detail}{}", if media { "  (media file)" } else { "" }), it.when);
                 (listed, matched) = (true, true);
-            } else if invisible(&it.name) && (it.is_dir || e.is_empty() || has(sigs::EXTS, &e)) && !c.dev(&full) {
+            } else if invisible(&it.name) && (it.is_dir || e.is_empty() || has(sigs::exts(), &e)) && !c.dev(&full) {
                 o.add(Medium, CHECK, format!("{}: the name contains invisible characters", upper1(kind)), &detail[..], it.when);
                 listed = true;
+            } else if e == ".jar" && playing > 0 && it.when > playing && it.parent.to_lowercase().split('\\').any(|p| p == "mods") {
+                let title = match it.change {
+                    Change::Deleted => "A mod was deleted while Minecraft was running",
+                    Change::Replaced => "A mod was overwritten while Minecraft was running",
+                    Change::Renamed => "A mod was renamed while Minecraft was running",
+                };
+                pending.push(Pending { title, folder: it.parent.clone(), name: it.name.clone(), detail: detail.clone(), when: it.when });
             } else if recent && !it.is_dir && known && c.user_area(&full) {
                 let title = match it.change {
                     Change::Deleted => "A program that had been started was deleted",
@@ -1921,7 +1985,7 @@ pub fn file_names(c: &Ctx, o: &mut Out) {
             if is_link(m) || has(&["node_modules", ".git", "WinSxS", "$Recycle.Bin", "System Volume Information"], name) {
                 return false;
             }
-        } else if !has(sigs::EXTS, &ext_of(name)) {
+        } else if !has(sigs::exts(), &ext_of(name)) {
             return false;
         }
         if let Some(h) = test_name(name).or_else(|| invisible(name).then(|| Hit { level: Medium, word: "invisible characters".into(), soft: false, context: false })) {
@@ -1932,7 +1996,7 @@ pub fn file_names(c: &Ctx, o: &mut Out) {
                 (h.level, String::new())
             } else {
                 // "CS GO cheats" with programs or archives in it is a lead; a folder of notes or clips is not.
-                let holds = h.context && !c.dev(&format!("{full}\\x")) && folder_facts(path).3.iter().any(|e| has(sigs::EXTS, e));
+                let holds = h.context && !c.dev(&format!("{full}\\x")) && folder_facts(path).3.iter().any(|e| has(sigs::exts(), e));
                 (if holds { Medium } else { Info }, String::new())
             };
             found.lock().unwrap().push((l, full, h.word, m.is_dir(), s.trim().to_string(), m.creation_time(), m.last_write_time()));
@@ -2007,7 +2071,7 @@ pub fn downloads(c: &Ctx, o: &mut Out) {
             return name != "node_modules" && name != ".git";
         }
         let (e, full) = (ext_of(name), path.to_string_lossy().into_owned());
-        if has(sigs::EXTS, &e) {
+        if has(sigs::exts(), &e) {
             if starts(&full, &c.desktop) || starts(&full, &c.downloads) {
                 if let Ok(b) = fs::read(format!("{full}:Zone.Identifier")) {
                     seen.lock().unwrap().push((full, e, m.clone(), Seen::Zone(text_of(&b))));
@@ -2356,7 +2420,7 @@ pub fn startup(c: &Ctx, o: &mut Out) {
             o.add(if odd { Medium } else { Info }, CHECK, format!("{} was added in the scan window", e.source), format!("\"{}\": {}", e.name, e.cmd), e.made);
             note = "added in the scan window".into();
         } else if script && !system && shady {
-            o.add(Info, CHECK, "Autostart entry runs a hidden or downloaded script", format!("{line}. Small tools and malware both start like this; it is not a sign of a CS cheat by itself."), e.made);
+            o.add(Info, CHECK, "Autostart entry runs a hidden or downloaded script", format!("{line}. Small tools and malware both start like this; it is not a sign of a cheat by itself."), e.made);
             note = "script".into();
         } else if gone {
             note = "target no longer exists".into();
@@ -2543,6 +2607,26 @@ pub fn macros(c: &Ctx, o: &mut Out) {
             }
         }
     }
+    // Other mouse software. What a macro does is not readable there, so only its time is given.
+    let (pf86, r, l) = (env("ProgramFiles(x86)"), &c.roaming, &c.localdata);
+    for (maker, dir) in [("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\UserLog")), ("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\Data")), ("Glorious", format!("{l}\\BY-COMBO2")), ("Glorious", format!("{r}\\BY-COMBO2")),
+        ("ROCCAT", format!("{r}\\ROCCAT\\SWARM\\macro")), ("Corsair iCUE", format!("{r}\\Corsair\\CUE5\\profiles")), ("Corsair iCUE", format!("{r}\\Corsair\\CUE4\\profiles")), ("SteelSeries", format!("{}\\SteelSeries\\SteelSeries Engine 3\\db", c.progdata)),
+        ("Xenon200", format!("{pf86}\\Xenon200\\Configs")), ("Alienware", format!("{}\\Alienware\\AlienWare Command Center\\fxmetadata", c.progdata))] {
+        let newest = Mutex::new((0, String::new()));
+        walk(vec![(dir.clone().into(), 3)], Duration::from_secs(3), |_, p, m| {
+            if !m.is_dir() {
+                let mut n = newest.lock().unwrap();
+                if m.last_write_time() > n.0 {
+                    *n = (m.last_write_time(), p.to_string_lossy().into_owned());
+                }
+            }
+            true
+        });
+        let (when, file) = newest.into_inner().unwrap();
+        if when > 0 {
+            rows.push(row![format!("{maker} mouse software"), file, fmt(when), "last changed file; look for macros in the program itself"]);
+        }
+    }
     if razer > 0 {
         o.add(Info, CHECK, format!("{razer} Razer Synapse macro file(s) are stored on this PC"), "They are listed in the report section.", 0);
     }
@@ -2563,7 +2647,10 @@ pub fn macros(c: &Ctx, o: &mut Out) {
             let moves = any(&["mouse_event", "mousemove", "mouseclick", "click"]).is_some();
             let flat = t.replace([' ', '"'], "");
             let held = ["getkeystate(lbutton", "getkeystate(rbutton", "lbutton::", "rbutton::"].iter().any(|w| flat.contains(w));
-            let word = any(&["recoil", "bhop", "bunny", "trigger bot", "triggerbot", "aimbot", "aim bot", "aim assist", "aimassist", "aimlock", "csgo", "cs2", "counter-strike", "counter strike", "autofire", "auto fire", "autoshoot", "autostrafe", "rapidfire", "rapid fire", "pixelsearch", "pixelgetcolor"]);
+            let word = any(&["trigger bot", "triggerbot", "aimbot", "aim bot", "aim assist", "aimassist", "aimlock", "autofire", "auto fire", "rapidfire", "rapid fire", "pixelsearch", "pixelgetcolor"]).or_else(|| any(match c.game {
+                sigs::Game::Cs => &["recoil", "bhop", "bunny", "csgo", "cs2", "counter-strike", "counter strike", "autoshoot", "autostrafe"],
+                sigs::Game::Minecraft => &["minecraft", "javaw", "autoclick", "auto click", "jitter", "butterfly", "crystal"],
+            }));
             let mut note = word.map_or(String::new(), |w| format!("mentions '{w}'"));
             if moves && held {
                 note += if note.is_empty() { "" } else { "; " };

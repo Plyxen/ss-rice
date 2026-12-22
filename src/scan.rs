@@ -1,7 +1,8 @@
 // Shared scan state, the list of steps, and the scheduler that runs independent steps side by side.
 use crate::checks as c;
 use crate::extra as x;
-use crate::sigs::{self, Hit, Level};
+use crate::{browser, bypass, mc};
+use crate::sigs::{self, Game, Hit, Level};
 use crate::sign::{Cache, Sig};
 use crate::win::*;
 use std::collections::{HashMap, HashSet};
@@ -74,12 +75,16 @@ pub struct Ran {
 
 #[derive(Clone, Default)]
 pub struct Options {
+    pub game: Game,
     pub hours: u64,
     pub out_dir: std::path::PathBuf,
     pub from_sid: String,
 }
 
 pub struct Ctx {
+    pub game: Game,
+    /// Processes of the game that are running now.
+    playing: Vec<Proc>,
     pub now: Ft,
     pub since: Ft,
     pub hours: u64,
@@ -138,7 +143,14 @@ impl Ctx {
         }
         // TEMP may be written in the short 8.3 form.
         let temp = std::fs::canonicalize(env("TEMP")).map(|p| p.to_string_lossy().trim_start_matches("\\\\?\\").to_string()).unwrap_or(env("TEMP"));
+        let procs = processes();
+        let playing = procs.iter().filter(|p| match o.game {
+            Game::Cs => ["csgo.exe", "cs2.exe"].contains(&p.name.to_lowercase().as_str()),
+            Game::Minecraft => mc::is_game(p),
+        }).cloned().collect();
         Ctx {
+            game: o.game,
+            playing,
             now,
             since: now.saturating_sub(o.hours * HOUR),
             hours: o.hours,
@@ -157,7 +169,7 @@ impl Ctx {
             documents: known_folder(0xFDD39AD0_238F_46AF_ADB4_6C85480369C7),
             downloads: known_folder(0x374DE290_123F_4565_9164_39C4925E467B),
             program_dirs,
-            procs: processes(),
+            procs,
             services: services(),
             drives: drives(),
             sigs: Cache::new(own),
@@ -217,7 +229,7 @@ impl Ctx {
         self.procs.iter().find(|p| p.pid == pid)
     }
     pub fn games(&self) -> Vec<&Proc> {
-        self.procs.iter().filter(|p| ["csgo.exe", "cs2.exe"].contains(&p.name.to_lowercase().as_str())).collect()
+        self.playing.iter().collect()
     }
     /// Decides how much a name match on a path is worth. Returns the level and a note on the signature.
     /// Named cheats keep their level. Weak words need a program that is unsigned or gone, in a place where people put downloads.
@@ -365,26 +377,39 @@ pub fn gone_text(gone: bool) -> &'static str {
 pub struct Step {
     pub name: &'static str,
     pub admin: bool,
+    /// Only makes sense for this game.
+    pub only: Option<Game>,
     /// Rough share of the work, for the progress bar.
     pub weight: f64,
     pub after: &'static [&'static str],
     pub run: fn(&Ctx, &mut Out),
 }
 const fn step(name: &'static str, admin: bool, weight: f64, after: &'static [&'static str], run: fn(&Ctx, &mut Out)) -> Step {
-    Step { name, admin, weight, after, run }
+    Step { name, admin, only: None, weight, after, run }
 }
-const HISTORY: &[&str] = &["Prefetch", "BAM", "UserAssist", "Program name caches", "PCA launch records", "Shimcache", "File dialogs and taskbar records"];
-pub const STEPS: &[Step] = &[
+const fn only(g: Game, s: Step) -> Step {
+    Step { only: Some(g), ..s }
+}
+/// The checks that are run for a game, in the order of the report.
+pub fn steps(g: Game) -> Vec<&'static Step> {
+    STEPS.iter().filter(|s| s.only.is_none_or(|x| x == g)).collect()
+}
+const HISTORY: &[&str] = &["Prefetch", "BAM", "UserAssist", "Program name caches", "PCA launch records", "Shimcache", "File dialogs and taskbar records", "Windows activity history"];
+const STEPS: &[Step] = &[
     step("System", false, 0.2, &[], c::system),
-    step("Game process", false, 1.0, &[], c::game_process),
-    step("Game memory", false, 1.5, &[], c::game_memory),
+    only(Game::Cs, step("Game process", false, 1.0, &[], c::game_process)),
+    only(Game::Cs, step("Game memory", false, 1.5, &[], c::game_memory)),
+    only(Game::Minecraft, step("Minecraft process", false, 1.0, &[], mc::process)),
+    only(Game::Minecraft, step("Minecraft memory", false, 5.0, &[], mc::memory)),
+    only(Game::Minecraft, step("Minecraft mods", false, 3.0, &[], mc::mods)),
+    only(Game::Minecraft, step("Minecraft accounts", false, 0.1, &[], mc::accounts)),
     step("Handles to the game", false, 0.7, &[], c::game_handles),
     step("Running processes", false, 2.0, &[], c::running),
     step("Memory of unsigned programs", false, 1.5, &["Running processes"], x::program_memory),
     step("Overlay windows", false, 0.3, &[], c::overlay_windows),
-    step("Steam accounts", false, 0.3, &[], c::steam),
-    step("Cheat folders and loaders", false, 0.5, &[], c::cheat_folders),
-    step("ExLoader records", false, 0.4, &[], c::exloader),
+    only(Game::Cs, step("Steam accounts", false, 0.3, &[], c::steam)),
+    only(Game::Cs, step("Cheat folders and loaders", false, 0.5, &[], c::cheat_folders)),
+    only(Game::Cs, step("ExLoader records", false, 0.4, &[], c::exloader)),
     step("Prefetch", true, 1.5, &[], c::prefetch),
     step("BAM", true, 0.3, &[], c::bam),
     step("UserAssist", false, 0.2, &[], c::user_assist),
@@ -396,14 +421,14 @@ pub const STEPS: &[Step] = &[
     step("Registry traces", false, 0.3, &[], c::registry_traces),
     step("Other execution traces", false, 0.3, &[], c::other_traces),
     step("File dialogs and taskbar records", false, 0.3, &[], x::dialogs),
-    step("Crash reports", false, 0.5, &[], x::crashes),
+    only(Game::Cs, step("Crash reports", false, 0.5, &[], x::crashes)),
     step("Program contents", false, 1.5, &["Prefetch", "PCA launch records", "Running processes"], c::contents),
     step("Recycle Bin", false, 0.3, HISTORY, c::recycle_bin),
     step("USN journal", true, 5.0, HISTORY, c::usn),
     step("Recycle Bin (last emptied)", false, 0.1, &["Recycle Bin", "USN journal"], c::bin_emptied),
     step("File and folder names", false, 3.0, &[], c::file_names),
     step("Downloads and disguised programs", false, 1.5, &[], c::downloads),
-    step("Game folder files", false, 3.0, &[], c::game_files),
+    only(Game::Cs, step("Game folder files", false, 3.0, &[], c::game_files)),
     step("USB storage", false, 0.3, &[], c::usb),
     step("Defender detection history", false, 0.3, &[], c::defender_history),
     step("Startup programs and tasks", false, 1.0, &[], c::startup),
@@ -417,6 +442,12 @@ pub const STEPS: &[Step] = &[
     step("Cheat hardware", false, 0.2, &[], x::hardware),
     step("Microsoft Defender", false, 0.2, &[], c::defender),
     step("DNS cache", false, 0.2, &[], c::dns),
+    step("Browser history", false, 0.8, &[], browser::check),
+    step("Hidden data streams", false, 1.5, &[], bypass::streams),
+    step("Injection settings and blocked folders", false, 0.5, &[], bypass::settings),
+    step("Folders, searches and Run dialog", false, 0.4, &[], bypass::explorer),
+    step("Windows activity history", false, 0.5, &[], bypass::activity),
+    step("Script and task logs", false, 0.5, &[], bypass::logs),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -435,16 +466,18 @@ pub struct Status {
     pub worst: Option<Level>,
 }
 pub struct Progress {
+    pub list: Vec<&'static Step>,
     pub begun: Instant,
     pub steps: Vec<Status>,
 }
 impl Progress {
-    pub fn new() -> Progress {
-        Progress { begun: Instant::now(), steps: vec![Status { state: State::Waiting, secs: 0.0, started: None, worst: None }; STEPS.len()] }
+    pub fn new(g: Game) -> Progress {
+        let list = steps(g);
+        Progress { begun: Instant::now(), steps: vec![Status { state: State::Waiting, secs: 0.0, started: None, worst: None }; list.len()], list }
     }
     pub fn fraction(&self) -> f64 {
         let (mut done, mut all) = (0.0, 0.0);
-        for (s, p) in self.steps.iter().zip(STEPS) {
+        for (s, p) in self.steps.iter().zip(&self.list) {
             all += p.weight;
             done += match s.state {
                 State::Waiting => 0.0,
@@ -476,17 +509,20 @@ pub struct Scan {
 /// Runs every step and returns the merged result in the fixed order of the list.
 pub fn run(o: &Options, progress: &Mutex<Progress>, log: &(dyn Fn(&str) + Sync)) -> Scan {
     let begun = Instant::now();
+    sigs::set_game(o.game);
+    let list = steps(o.game);
     let ctx = Ctx::new(o);
+    log(&format!("Game: {}", o.game.name()));
     log(&format!("Computer: {}, user: {}, administrator: {}", env("COMPUTERNAME"), env("USERNAME"), ctx.admin));
     log(&format!("Window: last {} h (since {}). Time zone: {}", ctx.hours, fmt(ctx.since), time_zone()));
     log(&format!("Processes: {}, services and drivers: {}, drives: {}", ctx.procs.len(), ctx.services.len(),
         ctx.drives.iter().map(|d| format!("{}{}", d.letter, if d.ntfs { " NTFS" } else { "" })).collect::<Vec<_>>().join(", ")));
-    let n = STEPS.len();
+    let n = list.len();
     // Per step: not started / running / finished with its result.
     let results: Mutex<Vec<Option<(Out, f64, String)>>> = Mutex::new((0..n).map(|_| None).collect());
     let taken = Mutex::new(vec![false; n]);
     let wake = Condvar::new();
-    let deps: Vec<Vec<usize>> = STEPS.iter().map(|s| s.after.iter().filter_map(|a| STEPS.iter().position(|x| x.name == *a)).collect()).collect();
+    let deps: Vec<Vec<usize>> = list.iter().map(|s| s.after.iter().filter_map(|a| list.iter().position(|x| x.name == *a)).collect()).collect();
     let threads = std::thread::available_parallelism().map_or(4, |x| x.get()).clamp(3, 8);
     std::thread::scope(|s| {
         for _ in 0..threads {
@@ -500,7 +536,7 @@ pub fn run(o: &Options, progress: &Mutex<Progress>, log: &(dyn Fn(&str) + Sync))
                         let r = results.lock().unwrap();
                         let next = (0..n)
                             .filter(|&i| !t[i] && deps[i].iter().all(|&d| r[d].is_some()))
-                            .max_by(|&a, &b| STEPS[a].weight.total_cmp(&STEPS[b].weight));
+                            .max_by(|&a, &b| list[a].weight.total_cmp(&list[b].weight));
                         drop(r);
                         if let Some(i) = next {
                             t[i] = true;
@@ -509,7 +545,7 @@ pub fn run(o: &Options, progress: &Mutex<Progress>, log: &(dyn Fn(&str) + Sync))
                         t = wake.wait(t).unwrap();
                     }
                 };
-                let st = &STEPS[i];
+                let st = &list[i];
                 let mut out = Out::default();
                 let t0 = Instant::now();
                 let (result, state) = if st.admin && !ctx.admin {
@@ -558,7 +594,7 @@ pub fn run(o: &Options, progress: &Mutex<Progress>, log: &(dyn Fn(&str) + Sync))
         all.findings.extend(out.findings.into_iter().filter(|f| keys.insert(format!("{}|{}|{}", f.check, f.title, f.detail))));
         all.sections.extend(out.sections);
         all.skips.extend(out.skips);
-        timings.push(Timing { name: STEPS[i].name, secs, result });
+        timings.push(Timing { name: list[i].name, secs, result });
     }
     Scan { ctx, out: all, timings, secs: begun.elapsed().as_secs_f64(), failed }
 }

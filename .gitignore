@@ -1,6 +1,7 @@
 target/
 *.exe
 *.zip
+!res/test/sample.zip
 *.pdb
 # Scan reports hold personal data and never belong in here.
 ss-rice-*.html

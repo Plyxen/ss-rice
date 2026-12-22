@@ -16,18 +16,74 @@ impl Level {
     }
 }
 
-/// Names that are almost only used by cheats or injectors. Matched anywhere in a path: High.
+/// The game a scan is for. Each has its own cheats, words and checks; the Windows side is the same for all.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Game {
+    #[default]
+    Cs,
+    Minecraft,
+}
+impl Game {
+    pub const ALL: [Game; 2] = [Game::Cs, Game::Minecraft];
+    pub fn name(self) -> &'static str {
+        match self {
+            Game::Cs => "CS:GO legacy and CS2",
+            Game::Minecraft => "Minecraft Java Edition",
+        }
+    }
+    pub fn short(self) -> &'static str {
+        match self {
+            Game::Cs => "CS",
+            Game::Minecraft => "Minecraft",
+        }
+    }
+    /// The word for it on the command line.
+    pub fn code(self) -> &'static str {
+        match self {
+            Game::Cs => "cs",
+            Game::Minecraft => "minecraft",
+        }
+    }
+    pub fn from_code(s: &str) -> Option<Game> {
+        match s.to_lowercase().as_str() {
+            "cs" | "csgo" | "cs2" => Some(Game::Cs),
+            "mc" | "minecraft" => Some(Game::Minecraft),
+            _ => None,
+        }
+    }
+}
+static GAME: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+pub fn set_game(g: Game) {
+    GAME.store(g as u8, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn game() -> Game {
+    Game::ALL[GAME.load(std::sync::atomic::Ordering::Relaxed) as usize]
+}
+
+/// Injectors and driver mappers that are used on any game. Matched anywhere in a path: High.
+pub const STRONG_ANY: &[&str] = &["kdmapper", "extremeinjector", "extreme injector", "xenos64", "xenos.exe", "gh injector", "guidedhacking injector"];
+/// Names that are almost only used by Minecraft cheats. Clients named after an everyday word (Vape, Drip, Sigma, Impact)
+/// only count together with the word "client" or another giveaway.
+pub const STRONG_MC: &[&str] = &[
+    "liquidbounce", "ccbluex", "wurstclient", "wurst-client", "wurst client", "meteor-client", "meteorclient", "meteor client", "meteordevelopment",
+    "aristois", "rusherhack", "bleachhack", "thunderhack", "kamiblue", "kami-blue", "salhack", "impactclient", "impact client", "sigmaclient",
+    "sigma client", "futureclient", "future client", "inertiaclient", "inertia client", "novoline", "fdpclient", "fdp-client", "fdp client", "ravenbs",
+    "raven-bs", "tenacityclient", "riseclient", "rise client", "astolfoclient", "astolfo client", "vapeclient", "vape client", "vape v4", "vape lite",
+    "vapelite", "vape.gg", "doomsdayclient", "doomsday client", "slinkyclient", "slinky client", "dripclient", "drip client", "drip lite", "driplite",
+    "whiteoutclient", "whiteout client", "grimclient", "prestigeclient", "prestige client", "198macros", "moonlightclient", "entropyclient",
+    "pandaware", "zeroday client",
+];
+/// Names that are almost only used by CS cheats. Matched anywhere in a path: High.
 pub const STRONG: &[&str] = &[
     "neverlose", "nixware", "aimware", "gamesense", "onetap", "memesense", "plaguecheat", "interwebz", "iniuria", "pellix",
-    "exloader", "legendware", "ev0lve", "rifk7", "spirthack", "kdmapper", "extremeinjector", "extreme injector", "xenos64",
-    "xenos.exe",
+    "exloader", "legendware", "ev0lve", "rifk7", "spirthack",
     // Cheats from ExLoader's own CS list.
     "rawetrip", "ilikefeet", "cshskins", "ryzextr", "dunecore", "sharkhack", "exhack", "en1gma", "osiriscs2", "yeahnot",
     "fluidaim", "csgosimple",
     // Other known CS cheats and injectors.
-    "undetek", "ezfrags", "interium", "valthrun", "aimstar", "skript.gg", "engineowning", "hazedumper", "gh injector",
+    "undetek", "ezfrags", "interium", "valthrun", "aimstar", "skript.gg", "engineowning", "hazedumper",
     "sharpmonoinjector", "cs2_external", "cs2-external", "familyhook", "millionware", "sobakware", "dopium", "vredux", "inbaranium",
-    "banmemaybe", "skeet.cc", "guidedhacking injector",
+    "banmemaybe", "skeet.cc",
 ];
 /// Words with hardly any harmless use, matched anywhere in a name: Medium.
 pub const SURE: &[&str] = &[
@@ -37,9 +93,12 @@ pub const SURE: &[&str] = &[
 ];
 /// Words with many harmless uses. Alone they count for little: a folder or an archive becomes Info, a program becomes
 /// Medium only when it is unsigned or gone. Next to a game word (see CONTEXT) they become Medium.
-pub const BOUNDED: &[&str] = &[
-    "midnight", "fatality", "primordial", "plague", "osiris", "skeet", "weave", "xone", "xenos", "hack", "hacks", "bhop", "esp", "antiss",
-];
+pub const BOUNDED: &[&str] = &["xenos", "hack", "hacks", "bhop", "esp", "antiss"];
+const BOUNDED_CS: &[&str] = &["midnight", "fatality", "primordial", "plague", "osiris", "skeet", "weave", "xone"];
+/// Words that only matter for Minecraft, where a clicker alone is a cheat. Matched anywhere in a name: Medium.
+const SURE_MC: &[&str] = &["killaura", "kill aura", "autoclicker", "auto clicker", "auto-clicker", "autoclick", "ghost client", "ghostclient", "crystalaura", "crystal aura", "autocrystal", "aimassist", "aim assist"];
+const EVERYDAY_MC: &[&str] = &["vape", "drip", "slinky", "whiteout", "doomsday", "astolfo", "seppuku", "raven", "sigma", "undetected", "wurst", "xray", "x-ray"];
+const CONTEXT_MC: &[&str] = &["minecraft", "hypixel", "bedwars", "crystalpvp", "crystal pvp", "1.8.9", "1.7.10", "hacked client", "unknowncheats"];
 pub const ANYWHERE: &[&str] = &[
     "cheat", "injector", "spoofer", "bunnyhop", "processhacker", "process hacker", "bypass", "selfdestruct",
 ];
@@ -65,7 +124,12 @@ pub const TOOLS: &[&str] = &["cheat engine", "cheatengine", "cheat_engine", "che
 /// SteelSeries ships a legitimate product called GameSense.
 pub const IGNORE: &[&str] = &["steelseries"];
 pub const DOMAINS: &[&str] = &["midnight.im", "fatality.win", "primordial.dev", "skeet.cc", "xone.fun", "evolve.xyz", "arctic.tech", "clarity.tk", "azura.uno"];
-pub const DOMAINS_INFO: &[&str] = &["unknowncheats.me", "yougame.biz", "hackvshack.net", "guidedhacking.com"];
+/// Forums. The first two deal with many games, the others with Counter-Strike.
+pub const DOMAINS_INFO: &[&str] = &["unknowncheats.me", "guidedhacking.com", "yougame.biz", "hackvshack.net"];
+pub const DOMAINS_MC: &[&str] = &[
+    "vape.gg", "wurstclient.net", "meteorclient.com", "liquidbounce.net", "aristois.net", "rusherhack.org", "impactclient.net", "futureclient.net",
+    "riseclient.com", "intent.store", "prestigeclient.vip", "198macros.com", "bobertmacros.store", "nuxor.org", "karma.rip", "asteria.rip",
+];
 /// Signed drivers with holes that cheat driver mappers use, and Cheat Engine's own driver. Hardly any normal PC loads them.
 pub const DRIVERS: &[&str] = &["iqvw64e.sys", "capcom.sys", "dbk64.sys", "dbk32.sys"];
 /// The same kind of driver, but shipped with common programs (mainboard, lighting, overclocking tools, one game).
@@ -100,12 +164,29 @@ pub const FEATURES: &[&str] = &[
     "fakelag", "silent aim", "spinbot", "glow esp", "no recoil", "norecoil", "radar hack",
 ];
 pub const TARGETS: &[&str] = &["csgo.exe", "cs2.exe", "client_panorama.dll", "counter-strike: global offensive", "valve001"];
+pub const FEATURES_MC: &[&str] = &[
+    "killaura", "kill aura", "aimassist", "aim assist", "autoclicker", "auto clicker", "triggerbot", "trigger bot", "crystalaura", "autocrystal", "antiknockback",
+    "chestesp", "playeresp", "bunnyhop", "aimbot", "self destruct", "selfdestruct", "jitter click", "jitterclick", "wtap", "fastplace", "autototem", "scaffold",
+];
+pub const TARGETS_MC: &[&str] = &["javaw.exe", "net/minecraft/", "net.minecraft.", "lunar client", "badlion client", "lwjgl"];
+/// Word groups for reading programs: memory offsets, engine interfaces, features, names of the game.
+pub fn groups() -> [&'static [&'static str]; 4] {
+    match game() {
+        Game::Cs => [OFFSETS, INTERFACES, FEATURES, TARGETS],
+        Game::Minecraft => [&[], &[], FEATURES_MC, TARGETS_MC],
+    }
+}
 pub const MEMORY_API: &[&str] = &[
+    "jni_getcreatedjavavms",
     "writeprocessmemory", "readprocessmemory", "createremotethread", "virtualallocex", "ntwritevirtualmemory", "ntreadvirtualmemory",
 ];
 
 /// File types the name scan looks at.
-pub const EXTS: &[&str] = &[".exe", ".dll", ".sys", ".zip", ".rar", ".7z", ".msi", ".scr"];
+const EXTS: &[&str] = &[".exe", ".dll", ".sys", ".zip", ".rar", ".7z", ".msi", ".scr", ".jar"];
+pub fn exts() -> &'static [&'static str] {
+    // Java programs only matter where the game is one.
+    if game() == Game::Minecraft { EXTS } else { &EXTS[..EXTS.len() - 1] }
+}
 pub const MEDIA: &[&str] = &[
     ".vmt", ".vtf", ".svg", ".ico", ".mp4", ".mkv", ".avi", ".mov", ".webm", ".flv", ".mp3", ".wav", ".ogg", ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp",
 ];
@@ -193,7 +274,8 @@ pub fn parent(path: &str) -> &str {
     p.rfind('\\').map_or("", |i| &p[..i])
 }
 fn earliest<'a>(text: &str, words: &[&'a str]) -> Option<(usize, &'a str)> {
-    words.iter().filter_map(|w| text.find(w).map(|i| (i, *w))).min_by_key(|x| x.0)
+    // "contains" is many times faster than "find" on short text, and nearly every name holds none of the words.
+    words.iter().filter(|w| text.contains(**w)).filter_map(|w| text.find(w).map(|i| (i, *w))).min_by_key(|x| x.0)
 }
 fn letter(b: Option<&u8>) -> bool {
     b.is_some_and(|c| c.is_ascii_lowercase())
@@ -203,7 +285,8 @@ fn whole(b: &[u8], i: usize, n: usize) -> bool {
     !(i > 0 && letter(b.get(i - 1))) && !letter(b.get(i + n))
 }
 /// Weak words in one name (already lower case). Returns the leftmost one, the surest kind first, and that kind.
-fn weak(name: &str) -> Option<(String, Kind)> {
+fn weak(name: &str, g: Game) -> Option<(String, Kind)> {
+    let mc = g == Game::Minecraft;
     let mut name = name.to_string();
     for t in TOOLS {
         if name.contains(t) {
@@ -216,12 +299,12 @@ fn weak(name: &str) -> Option<(String, Kind)> {
         }
     }
     let name = name.as_str();
-    if let Some((_, w)) = earliest(name, SURE) {
+    if let Some((_, w)) = earliest(name, SURE).or_else(|| earliest(name, SURE_MC).filter(|_| mc)) {
         return Some((w.into(), Kind::Sure));
     }
     let b = name.as_bytes();
     let mut all: Vec<(usize, String)> = vec![];
-    for w in BOUNDED {
+    for w in BOUNDED.iter().chain(if mc { &[] } else { BOUNDED_CS }) {
         all.extend(name.match_indices(w).find(|x| whole(b, x.0, w.len())).map(|x| (x.0, w.to_string())));
     }
     for w in ANYWHERE {
@@ -247,12 +330,13 @@ fn weak(name: &str) -> Option<(String, Kind)> {
     }
     all.sort();
     // A game word: "csgo" anywhere, "cs2" not at the end of another word ("docs2").
-    let game = CONTEXT.iter().any(|w| name.match_indices(w).any(|x| !(w.len() == 3 && x.0 > 0 && letter(b.get(x.0 - 1)))));
+    let (context, everyday) = if mc { (CONTEXT_MC, EVERYDAY_MC) } else { (CONTEXT, EVERYDAY) };
+    let game = context.iter().any(|w| name.match_indices(w).any(|x| !(w.len() == 3 && x.0 > 0 && letter(b.get(x.0 - 1)))));
     if game {
         if let Some(x) = all.into_iter().next() {
             return Some((x.1, Kind::Context));
         }
-        return EVERYDAY.iter().find(|w| name.match_indices(**w).any(|x| whole(b, x.0, w.len()))).map(|w| (w.to_string(), Kind::Context));
+        return everyday.iter().find(|w| name.match_indices(**w).any(|x| whole(b, x.0, w.len()))).map(|w| (w.to_string(), Kind::Context));
     }
     all.into_iter().next().map(|x| (x.1, Kind::Soft))
 }
@@ -266,6 +350,23 @@ enum Kind {
 
 /// Strong names are matched against the whole path, weak words only against the last part.
 pub fn test_name(text: &str) -> Option<Hit> {
+    test_for(game(), text)
+}
+fn strong(g: Game, low: &str) -> Option<(usize, &'static str)> {
+    let own = if g == Game::Minecraft {
+        // Client names are ordinary words put together, so they only count at the start of a word: every Windows has an
+        // "EnterpRISECLIENTSync", which it also shortens to "e..riseclientsync".
+        let b = low.as_bytes();
+        STRONG_MC.iter().filter(|w| low.contains(**w)).filter_map(|w| low.match_indices(w).find(|x| !(x.0 > 0 && b[x.0 - 1].is_ascii_alphabetic() || low[..x.0].ends_with(".."))).map(|x| (x.0, *w))).min_by_key(|x| x.0)
+    } else {
+        earliest(low, STRONG)
+    };
+    [own, earliest(low, STRONG_ANY)].into_iter().flatten().min_by_key(|x| x.0)
+}
+pub fn strong_words() -> Vec<&'static str> {
+    [if game() == Game::Minecraft { STRONG_MC } else { STRONG }, STRONG_ANY].concat()
+}
+pub fn test_for(g: Game, text: &str) -> Option<Hit> {
     if text.is_empty() {
         return None;
     }
@@ -281,13 +382,13 @@ pub fn test_name(text: &str) -> Option<Hit> {
     let cut = low.trim_end_matches('\\').rfind('\\');
     // A clip or picture named after a cheat is a recording, not a program, so it only counts as Info.
     let media = MEDIA.contains(&ext_of(low).as_str());
-    if let Some((i, word)) = earliest(low, STRONG) {
+    if let Some((i, word)) = strong(g, low) {
         if !IGNORE.iter().any(|w| low.contains(w)) {
             let own = cut.is_none_or(|c| i > c);
             return Some(Hit { level: if media && own { Level::Info } else { Level::High }, word: word.into(), soft: false, context: false });
         }
     }
-    let (word, kind) = weak(cut.map_or(low, |c| &low[c + 1..]))?;
+    let (word, kind) = weak(cut.map_or(low, |c| &low[c + 1..]), g)?;
     let level = match kind {
         _ if media => Level::Info,
         Kind::Sure | Kind::Context => Level::Medium,
@@ -303,15 +404,18 @@ fn site(text: &str, sites: &[&str]) -> Option<String> {
     sites.iter().find(|w| low.match_indices(**w).any(|(i, _)| edge(low[..i].chars().next_back()) && edge(low[i + w.len()..].chars().next()))).map(|w| w.to_string())
 }
 pub fn domain_hit(text: &str) -> Option<String> {
+    domain_for(game(), text)
+}
+pub fn domain_for(g: Game, text: &str) -> Option<String> {
     let low = text.to_lowercase();
-    earliest(&low, STRONG).filter(|_| !IGNORE.iter().any(|w| low.contains(w))).map(|x| x.1.to_string()).or_else(|| site(text, DOMAINS))
+    strong(g, &low).filter(|_| !IGNORE.iter().any(|w| low.contains(w))).map(|x| x.1.to_string()).or_else(|| site(text, if g == Game::Minecraft { DOMAINS_MC } else { DOMAINS }))
 }
 pub fn domain_info(text: &str) -> Option<String> {
-    site(text, DOMAINS_INFO)
+    site(text, if game() == Game::Minecraft { &DOMAINS_INFO[..2] } else { DOMAINS_INFO })
 }
 pub fn has_strong(text: &str) -> bool {
     let low = text.to_lowercase();
-    STRONG.iter().any(|w| low.contains(w))
+    strong(game(), &low).is_some()
 }
 /// Characters that make a file name look empty or different from what it is. Spaces of other widths and the joiners used by
 /// emoji and some scripts are ordinary text, so they only count when nothing else is left of the name.
@@ -337,7 +441,7 @@ pub fn from_archive(path: &str) -> bool {
 mod tests {
     use super::*;
     fn t(s: &str) -> String {
-        test_name(s).map_or("-".into(), |h| format!("{}:{}", h.level.name(), h.word))
+        test_for(Game::Cs, s).map_or("-".into(), |h| format!("{}:{}", h.level.name(), h.word))
     }
     #[test]
     fn names() {
@@ -384,6 +488,36 @@ mod tests {
             ("C:\\XONE\\hl_undetek-v9.exe", "High:undetek"),
         ] {
             assert_eq!(t(text), want, "{text}");
+        }
+    }
+    #[test]
+    fn minecraft_names() {
+        for (text, want) in [
+            ("LiquidBounce-b84.jar", "High:liquidbounce"), ("C:\\x\\meteor-client-0.5.8.jar", "High:meteor-client"), ("Vape V4.exe", "High:vape v4"),
+            ("OP Auto Clicker 3.0.exe", "Medium:auto clicker"), ("AutoClicker.exe", "Medium:autoclicker"), ("vape 1.8.9.zip", "Medium:vape"),
+            // Ordinary mods, launchers and words.
+            ("krypton-0.2.9.jar", "-"), ("Lunar Client.exe", "-"), ("sigma lens.exe", "-"), ("vape shop.pdf", "-"), ("meteor.exe", "-"),
+            ("Microsoft-Windows-EnterpriseClientSync-Host-Package~amd64.cat", "-"), ("amd64_microsoft-windows-e..riseclientsync-host_31bf.manifest", "-"),
+            ("bratwurst.exe", "-"), ("minecraft_1.8.9.jar", "-"), ("fabric-loader-0.18.4.jar", "-"), ("raven.exe", "-"), ("future.exe", "-"),
+            // A CS cheat is not looked for in a Minecraft check, an injector always is.
+            ("neverlose.exe", "-"), ("midnight.exe", "-"), ("Extreme Injector v3.exe", "High:extreme injector"),
+        ] {
+            assert_eq!(test_for(Game::Minecraft, text).map_or("-".into(), |h| format!("{}:{}", h.level.name(), h.word)), want, "{text}");
+        }
+        for text in ["LiquidBounce-b84.jar", "AutoClicker.exe", "Vape V4.exe"] {
+            assert_eq!(t(text), "-", "{text}");
+        }
+        assert!(domain_for(Game::Minecraft, "www.vape.gg").is_some() && domain_for(Game::Cs, "www.vape.gg").is_none());
+    }
+    /// The journal holds millions of names, so one test has to take about a microsecond.
+    #[test]
+    #[ignore]
+    fn speed() {
+        for g in Game::ALL {
+            let t = std::time::Instant::now();
+            let n = (0..200_000).filter(|i| strong(g, &format!("microsoft-windows-client-package~{i}.cat")).is_some()).count();
+            println!("{} {:.2} s for 200000 names", g.name(), t.elapsed().as_secs_f64());
+            assert!(n == 0 && (cfg!(debug_assertions) || t.elapsed().as_secs_f64() < 1.5));
         }
     }
     #[test]

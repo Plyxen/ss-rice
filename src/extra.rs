@@ -22,7 +22,8 @@ pub fn program_memory(c: &Ctx, o: &mut Out) {
         todo.truncate(MAX);
     }
     let own: &[&str] = &["sharpmonoinjector", "ilikefeet", "stringcleaner"];
-    let groups = [sigs::OFFSETS, sigs::INTERFACES, sigs::FEATURES, sigs::TARGETS, own];
+    let [a, b, d, e] = sigs::groups();
+    let groups = [a, b, d, e, own];
     let words: Vec<&str> = groups.concat();
     let finder = Words::new(&words);
     let next = std::sync::atomic::AtomicUsize::new(0);
