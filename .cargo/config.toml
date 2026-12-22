@@ -1,0 +1,3 @@
+# The C runtime is built in, so the app runs on a PC without the Visual C++ package.
+[build]
+rustflags = ["-C", "target-feature=+crt-static"]

@@ -1,0 +1,75 @@
+# ss-rice
+
+A screenshare scanner for CS:GO legacy and CS2 that looks like a Linux rice. It checks a Windows PC for traces of cheats and writes a report. The sibling of [steam-rice](https://github.com/Plyxen/steam-rice) and [discord-rice](https://github.com/Plyxen/discord-rice), with the same wallpaper, font and greys.
+
+![The report: findings, the last 24 hours as a chart, and what stands out](assets/report.png)
+
+*Sample data, not a real scan.*
+
+![The start page: what the scan reads, where the report goes, and the button to agree](assets/start.png)
+
+## What it does
+
+- **Only reads.** It changes no settings, deletes nothing and has no network code. The report stays on the PC until someone sends it.
+- **Asks first.** The start page says what it reads, and nothing is read until the player agrees.
+- **Quick.** One exe, nothing to install. A scan usually takes 5 to 30 seconds, with a progress bar.
+- **Three levels.** *High* is a cheat's name or a technical sign almost only seen with cheats. *Medium* needs a human look. *Info* is context.
+- **Clickable.** Click a bar of the last 24 hours, or drag over several, to see what ran, was deleted or was changed then. The left mouse button is enough, so it works over Parsec too.
+- **Two files.** An HTML report that looks like the app, and a log with every step for when something goes wrong.
+
+## Use
+
+1. Download the zip from [Releases](https://github.com/Plyxen/ss-rice/releases/latest) and unpack it.
+2. Start `ss-rice.exe` and click **agree and scan as administrator**. Without administrator rights it skips deleted files, Prefetch and several other records.
+3. When it says **done**, click **show files** and send the `.html` and the `.log`.
+
+The exe is not signed, so Windows may warn about it. If it is blocked altogether, the folder `If ss-rice.exe is blocked` holds an older PowerShell version. It is slower, flags more harmless files and has the old look.
+
+The report holds personal data: account names, file names, programs used and when. Only send it to someone you trust, and don't post it in public.
+
+## What it reads
+
+- Running programs, and the memory of the game
+- Which programs were started, and when
+- Deleted, renamed and changed files
+- File and folder names, and the Recycle Bin
+- Steam accounts used on the PC
+- Drivers, startup programs and Windows logs
+- Names of recently looked up websites
+
+## What it can't see
+
+- a renamed cheat that left no trace of having run
+- a packed cheat whose memory holds no readable text
+- a kernel cheat that reads the game without a handle
+- hardware (DMA) cheats
+
+A clean report is not proof of a clean PC, and a finding is not a verdict. Look at the details and the dates before you accuse anyone.
+
+Tested on Windows 11 only.
+
+## Command line
+
+| Option | |
+| --- | --- |
+| `-Hours 48` | How far back to look, 1 to 720. Default 24. |
+| `-OutDir <folder>` | Where the report goes. Default: next to the exe. |
+| `-Yes` | Skips the question. Only for a PC whose owner has already agreed. |
+| `-NoWindow` | Scans without a window. Needs `-Yes`. |
+
+## Build
+
+You need [Rust](https://rustup.rs) with the MSVC tools and the Windows SDK. The only dependency is Microsoft's `windows-sys`.
+
+```
+cargo build --release
+cargo test
+```
+
+## Contributing
+
+False flags are the most useful thing to report. Open an issue with the one line from the report, and take out names and paths that are nobody's business. Please don't attach whole reports.
+
+## Licence
+
+GPL-3.0-or-later, see `LICENSE`. Fonts, logos and their licences are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Not affiliated with Valve, Arch Linux or any anti-cheat.
