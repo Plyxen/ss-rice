@@ -7,7 +7,9 @@ mod checks;
 mod exl;
 mod extra;
 mod mc;
+mod more;
 mod native;
+mod raw;
 mod report;
 mod scan;
 mod sign;
@@ -22,7 +24,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-pub const VERSION: &str = "3.0";
+pub const VERSION: &str = "3.1";
 
 /// The report folder: next to the app, or the desktop when that cannot be written to.
 fn default_dir() -> PathBuf {

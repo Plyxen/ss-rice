@@ -124,6 +124,8 @@ pub const TOOLS: &[&str] = &["cheat engine", "cheatengine", "cheat_engine", "che
 /// SteelSeries ships a legitimate product called GameSense.
 pub const IGNORE: &[&str] = &["steelseries"];
 pub const DOMAINS: &[&str] = &["midnight.im", "fatality.win", "primordial.dev", "skeet.cc", "xone.fun", "evolve.xyz", "arctic.tech", "clarity.tk", "azura.uno"];
+/// Screenshare tools. Blocking them takes a deliberate step.
+pub const SS_SITES: &[&str] = &["detect.ac", "echo.ac", "avenge.ac", "paladin.ac", "pid.ac", "anticheat.ac"];
 /// Forums. The first two deal with many games, the others with Counter-Strike.
 pub const DOMAINS_INFO: &[&str] = &["unknowncheats.me", "guidedhacking.com", "yougame.biz", "hackvshack.net"];
 pub const DOMAINS_MC: &[&str] = &[
@@ -398,7 +400,7 @@ pub fn test_for(g: Game, text: &str) -> Option<Hit> {
     Some(Hit { level, word, soft: matches!(kind, Kind::Soft | Kind::Tool), context: kind == Kind::Context })
 }
 /// A site from the list, or a page below it. "arctic.tech" must not match "antarctic.tech".
-fn site(text: &str, sites: &[&str]) -> Option<String> {
+pub fn site(text: &str, sites: &[&str]) -> Option<String> {
     let low = text.to_lowercase();
     let edge = |c: Option<char>| !c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '-');
     sites.iter().find(|w| low.match_indices(**w).any(|(i, _)| edge(low[..i].chars().next_back()) && edge(low[i + w.len()..].chars().next()))).map(|w| w.to_string())

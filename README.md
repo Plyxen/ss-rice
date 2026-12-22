@@ -31,16 +31,17 @@ The report holds personal data: account names, file names, programs used and whe
 ## What it reads
 
 - Running programs, and the memory of the game
-- Which programs were started, and when
+- Which programs were started, and when. This includes records that go back weeks: Amcache, the record of app and network use (SRUM), and the list the AMD graphics driver keeps
 - Deleted, renamed and changed files
-- File and folder names, and the Recycle Bin
+- File and folder names, names of deleted files that a folder still holds, and the Recycle Bin
+- Archives opened in WinRAR and 7-Zip, and programs the firewall asked about
 - Opened folders, Explorer searches and typed commands
 - Drivers, startup programs and Windows logs
 - Websites looked up or visited, and downloads. The browser history is searched on the PC, and only cheat sites, cheat forums and cheat downloads go into the report
 - Counter-Strike: Steam accounts used on the PC, and the game folder
-- Minecraft: mods, game versions, game logs, and the names of the accounts in the launchers. Login tokens are never written down
+- Minecraft: mods, texture packs (also a renamed x-ray pack), files the running game has open, game versions, game logs, and the names of the accounts in the launchers. Login tokens are never written down
 
-It also looks for tricks that hide a cheat: programs inside another file (NTFS data streams), DLLs Windows is told to load, blocked folders, wiped or blocked records, mods swapped during the game, and Java agents.
+It also looks for tricks that hide a cheat: programs inside another file (NTFS data streams), DLLs Windows is told to load, blocked folders, wiped or blocked records, mods swapped during the game, Java agents, blocked websites of screenshare tools, memory editors used to wipe traces, programs started through WMI, and programs that do not end in `.exe`.
 
 ## What it can't see
 

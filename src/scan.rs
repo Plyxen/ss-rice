@@ -1,7 +1,7 @@
 // Shared scan state, the list of steps, and the scheduler that runs independent steps side by side.
 use crate::checks as c;
 use crate::extra as x;
-use crate::{browser, bypass, mc};
+use crate::{browser, bypass, mc, more};
 use crate::sigs::{self, Game, Hit, Level};
 use crate::sign::{Cache, Sig};
 use crate::win::*;
@@ -395,6 +395,9 @@ pub fn steps(g: Game) -> Vec<&'static Step> {
     STEPS.iter().filter(|s| s.only.is_none_or(|x| x == g)).collect()
 }
 const HISTORY: &[&str] = &["Prefetch", "BAM", "UserAssist", "Program name caches", "PCA launch records", "Shimcache", "File dialogs and taskbar records", "Windows activity history"];
+/// These go back weeks and only tell what the ones before them did not.
+const LATER: &[&str] = &["Prefetch", "BAM", "UserAssist", "Program name caches", "PCA launch records", "Shimcache", "File dialogs and taskbar records", "Windows activity history", "Amcache"];
+const LAST: &[&str] = &["SRUM"];
 const STEPS: &[Step] = &[
     step("System", false, 0.2, &[], c::system),
     only(Game::Cs, step("Game process", false, 1.0, &[], c::game_process)),
@@ -402,6 +405,9 @@ const STEPS: &[Step] = &[
     only(Game::Minecraft, step("Minecraft process", false, 1.0, &[], mc::process)),
     only(Game::Minecraft, step("Minecraft memory", false, 5.0, &[], mc::memory)),
     only(Game::Minecraft, step("Minecraft mods", false, 3.0, &[], mc::mods)),
+    only(Game::Minecraft, step("Minecraft texture packs", false, 0.5, &[], mc::packs)),
+    only(Game::Minecraft, step("Files Minecraft has open", false, 0.3, &[], mc::open)),
+    only(Game::Minecraft, step("Network settings", false, 0.1, &[], more::network)),
     only(Game::Minecraft, step("Minecraft accounts", false, 0.1, &[], mc::accounts)),
     step("Handles to the game", false, 0.7, &[], c::game_handles),
     step("Running processes", false, 2.0, &[], c::running),
@@ -416,6 +422,9 @@ const STEPS: &[Step] = &[
     step("Program name caches", false, 0.4, &[], c::name_caches),
     step("PCA launch records", false, 0.4, &[], c::pca),
     step("Shimcache", false, 0.5, &[], c::shimcache),
+    step("Amcache", true, 0.7, HISTORY, more::amcache),
+    step("SRUM", true, 0.8, LATER, more::srum),
+    step("AMD driver record", false, 0.1, LAST, more::amd),
     step("Programs that rename themselves", false, 0.4, HISTORY, c::renamers),
     step("Process memory", false, 3.0, &[], c::process_memory),
     step("Registry traces", false, 0.3, &[], c::registry_traces),
@@ -427,12 +436,15 @@ const STEPS: &[Step] = &[
     step("USN journal", true, 5.0, HISTORY, c::usn),
     step("Recycle Bin (last emptied)", false, 0.1, &["Recycle Bin", "USN journal"], c::bin_emptied),
     step("File and folder names", false, 3.0, &[], c::file_names),
+    step("Names left in folders", true, 0.5, &[], more::left),
+    step("Opened archives and firewall questions", false, 0.1, &[], more::archives),
     step("Downloads and disguised programs", false, 1.5, &[], c::downloads),
     only(Game::Cs, step("Game folder files", false, 3.0, &[], c::game_files)),
     step("USB storage", false, 0.3, &[], c::usb),
     step("Defender detection history", false, 0.3, &[], c::defender_history),
     step("Startup programs and tasks", false, 1.0, &[], c::startup),
     step("Blocked tools and hidden drives", false, 0.5, &[], c::blocked),
+    step("Blocked websites", false, 0.1, &[], more::sites),
     step("Service tampering", false, 0.4, &[], c::tampering),
     step("Input macros", false, 0.5, &[], c::macros),
     step("Event logs", false, 0.7, &[], c::event_logs),

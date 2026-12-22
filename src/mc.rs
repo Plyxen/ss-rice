@@ -1,6 +1,6 @@
 // Checks for Minecraft Java Edition: the running game, its memory, mod files, logs and accounts.
 // The command line, the logs and the account files hold login tokens, so no line of them is ever quoted.
-use crate::checks::{has, is_link, newest_first, quiet, read_text, text_of, walk, yes, Rows};
+use crate::checks::{has, is_link, list, newest_first, quiet, read_text, text_of, walk, yes, Rows};
 use crate::native::*;
 use crate::row;
 use crate::scan::*;
@@ -538,7 +538,7 @@ pub fn mods(c: &Ctx, o: &mut Out) {
                 let b = std::fs::read(p).unwrap_or_default();
                 let b = if ext_of(&p.to_string_lossy()) == ".gz" { gunzip(&b, 48 << 20) } else { b };
                 let t = String::from_utf8_lossy(&b);
-                told.lock().unwrap().push((i, loaded(&t), in_log(&t)));
+                told.lock().unwrap().push((i, loaded(&t), in_log(&t), packs_in_log(&t)));
             });
         }
     });
@@ -546,7 +546,7 @@ pub fn mods(c: &Ctx, o: &mut Out) {
     told.sort_by_key(|t| t.0);
     let (mut lrows, mut once) = (vec![], HashSet::new());
     let running = c.games().iter().map(|g| g.started).filter(|t| *t > 0).min().unwrap_or(0);
-    for (i, list, named) in told {
+    for (i, list, named, packs) in told {
         let (p, when) = (logs[i].0.to_string_lossy().into_owned(), logs[i].1.last_write_time());
         let game = parent(parent(&p)).to_string();
         let mut cheats: Vec<&str> = CHEAT_IDS.iter().filter(|x| list.iter().any(|l| l.eq_ignore_ascii_case(x.0))).map(|x| x.1).chain(named).collect();
@@ -555,6 +555,11 @@ pub fn mods(c: &Ctx, o: &mut Out) {
         for k in &cheats {
             if once.insert(format!("{k}|{game}")) {
                 o.add(High, CHECK, format!("A game log shows the cheat client {k}"), format!("{p}. The game wrote it while running with the client, so it stays when the client is deleted."), when);
+            }
+        }
+        for k in packs {
+            if once.insert(format!("{k}|{game}")) {
+                o.add(Medium, CHECK, "A game log shows a texture pack for seeing through walls", format!("{k}, in {p}. {PACK_WHY}"), when);
             }
         }
         // What the last game loaded and is no longer in the folder.
@@ -579,6 +584,290 @@ pub fn mods(c: &Ctx, o: &mut Out) {
     o.section("Minecraft mods: folders of cheat clients", &["LastChanged", "Folder", "Client"], folders);
     o.section("Minecraft mods: plain game versions", &["Version", "File", "SameAsMojang"], versions);
     o.section("Minecraft logs", &["When", "Log", "ModsLoaded", "CheatClient", "LoadedButNotInFolder"], lrows);
+}
+
+// ---------------------------------------------------------------- texture packs
+/// Words in the name of a pack that lets the player see more than others.
+fn pack_word(name: &str) -> Option<&'static str> {
+    // "\u{A7}c" and the like set a colour in the game.
+    let mut plain = String::new();
+    let mut it = name.chars();
+    while let Some(ch) = it.next() {
+        if ch == '\u{A7}' {
+            it.next();
+        } else {
+            plain.push(ch);
+        }
+    }
+    let low = plain.to_lowercase();
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_alphabetic());
+    for w in ["xray", "x-ray", "x_ray", "x ray"] {
+        // "Vanilla x Raytracing" is about light, and "XrayWizz" is somebody who makes harmless packs.
+        let ends = |t: &str| !letter(t.chars().next()) || ["ultimate", "pack", "texture", "resource", "vision", "mod", "v"].iter().any(|n| t.starts_with(n));
+        if low.match_indices(w).any(|(i, _)| !letter(low[..i].chars().next_back()) && ends(&low[i + w.len()..])) {
+            return Some("x-ray");
+        }
+    }
+    [("anti-invis", "anti-invis"), ("antiinvis", "anti-invis"), ("anti invis", "anti-invis"), ("anti_invis", "anti-invis"), ("ore finder", "ore finder"), ("orefinder", "ore finder"),
+        ("ore-finder", "ore finder"), ("ore esp", "ore esp"), ("oreesp", "ore esp"), ("cave finder", "cave finder"), ("cavefinder", "cave finder")].iter().find(|w| low.contains(w.0)).map(|w| w.1)
+}
+/// Blocks that fill the underground. A pack that makes several of them see-through shows ores and caves.
+const FILL: &[&str] = &["stone", "dirt", "deepslate", "netherrack", "cobblestone", "andesite", "granite", "diorite", "tuff", "gravel", "sand"];
+/// True when nearly every point of a picture is see-through. None: a kind of PNG this does not read.
+fn see_through(png: &[u8]) -> Option<bool> {
+    let be = |at: usize| png.get(at..at + 4).map(|b| u32::from_be_bytes(b.try_into().unwrap()) as usize);
+    if !png.starts_with(b"\x89PNG") {
+        return None;
+    }
+    let (wide, high, depth, kind, laced) = (be(16)?, be(20)?, *png.get(24)?, *png.get(25)?, *png.get(28)?);
+    if laced != 0 || wide == 0 || high == 0 || wide > 1024 || high > 16384 {
+        return None;
+    }
+    let (mut at, mut data, mut clear) = (8, vec![], vec![]);
+    while let Some(n) = be(at) {
+        let body = png.get(at + 8..at + 8 + n)?;
+        match &png[at + 4..at + 8] {
+            b"IDAT" => data.extend_from_slice(body),
+            b"tRNS" => clear = body.to_vec(),
+            b"IEND" => break,
+            _ => {}
+        }
+        at += 12 + n;
+    }
+    // Bytes per point, and which one says how solid it is.
+    let step = match (kind, depth) {
+        (4, 8) => 2,
+        (6, 8) => 4,
+        (3, 1 | 2 | 4 | 8) => 1,
+        (0 | 2, _) => return Some(false),
+        _ => return None,
+    };
+    let line = (wide * step * depth as usize).div_ceil(8);
+    let raw = crate::zip::inflate(data.get(2..)?, (line + 1) * high);
+    if raw.len() < (line + 1) * high {
+        return None;
+    }
+    let (mut before, mut seen) = (vec![0u8; line], 0);
+    for row in raw.chunks_exact(line + 1).take(high) {
+        let mut now = row[1..].to_vec();
+        for i in 0..line {
+            let (a, b, c) = (if i >= step { now[i - step] as i32 } else { 0 }, before[i] as i32, if i >= step { before[i - step] as i32 } else { 0 });
+            now[i] = now[i].wrapping_add(match row[0] {
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                4 => {
+                    let (pa, pb, pc) = ((b - c).abs(), (a - c).abs(), (a + b - 2 * c).abs());
+                    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+                }
+                _ => 0,
+            } as u8);
+        }
+        for x in 0..wide {
+            let solid = if kind == 3 {
+                let d = depth as usize;
+                let v = (now[x * d / 8] >> (8 - d - x * d % 8)) as usize & ((1 << d) - 1);
+                clear.get(v).copied().unwrap_or(255)
+            } else {
+                now[x * step + step - 1]
+            };
+            seen += (solid < 40) as usize;
+        }
+        before = now;
+    }
+    Some(seen * 10 >= wide * high * 9)
+}
+/// The shape of a block has none of its six sides, so everything behind it is seen. `id` is like "minecraft:block/stone".
+/// None when the pack leaves the shape to the game.
+fn bare(read: &dyn Fn(&str) -> Option<Vec<u8>>, id: &str, depth: u32) -> Option<bool> {
+    let id = id.strip_prefix("minecraft:").unwrap_or(id);
+    if id == "block/air" || id == "block/barrier" {
+        return Some(true);
+    }
+    let j = Json::parse(&text_of(&read(&format!("assets/minecraft/models/{id}.json"))?))?;
+    let Json::List(parts) = j.get("elements") else {
+        return if depth < 8 { bare(read, j.get("parent").text(), depth + 1) } else { None };
+    };
+    let at = |p: &Json, key: &str| -> Vec<f64> { p.get(key).items().into_iter().map(|x| if let Json::Num(n) = x { *n } else { 8.0 }).collect() };
+    // A side is there when some part has that face at the edge of the block and fills it.
+    let side = |name: &str, axis: usize, far: bool| {
+        parts.iter().any(|p| {
+            let (a, b) = (at(p, "from"), at(p, "to"));
+            a.len() == 3 && b.len() == 3 && p.get("faces").get(name) != &Json::Null && if far { b[axis] >= 15.0 } else { a[axis] <= 1.0 } && (0..3).filter(|i| *i != axis).all(|i| a[i] <= 1.0 && b[i] >= 15.0)
+        })
+    };
+    Some(![("west", 0, false), ("east", 0, true), ("down", 1, false), ("up", 1, true), ("north", 2, false), ("south", 2, true)].iter().any(|s| side(s.0, s.1, s.2)))
+}
+/// The shape a pack picks for a block.
+fn shape(read: &dyn Fn(&str) -> Option<Vec<u8>>, block: &str) -> String {
+    let state = read(&format!("assets/minecraft/blockstates/{block}.json")).and_then(|b| Json::parse(&text_of(&b)));
+    let first = state.as_ref().and_then(|j| j.get("variants").items().into_iter().next()).map(|v| if let Json::List(l) = v { l.first().unwrap_or(&Json::Null) } else { v });
+    first.map(|v| v.get("model").text().to_string()).filter(|m| !m.is_empty()).unwrap_or(format!("block/{block}"))
+}
+/// Ordinary blocks that a pack makes invisible.
+fn invisible_blocks(read: impl Fn(&str) -> Option<Vec<u8>> + Copy) -> Vec<&'static str> {
+    FILL.iter().filter(|b| {
+        ["block", "blocks"].iter().any(|d| read(&format!("assets/minecraft/textures/{d}/{b}.png")).and_then(|p| see_through(&p)) == Some(true))
+            || bare(&read, &shape(&read, b), 0) == Some(true)
+    }).copied().collect()
+}
+/// Packs named in a line like  resourcePacks:["vanilla","file/Faithful 32x.zip"]
+fn chosen(line: &str) -> Vec<String> {
+    match Json::parse(line) {
+        Some(Json::List(v)) => v.iter().map(|x| x.text().trim_start_matches("file/").to_string()).filter(|x| !x.is_empty()).collect(),
+        _ => vec![],
+    }
+}
+/// Packs a log names while the game loads them: "Reloading ResourceManager: vanilla, file/Faithful 32x.zip".
+fn packs_in_log(text: &str) -> Vec<String> {
+    let mut out = HashSet::new();
+    for l in text.lines().filter(|l| !l.contains("[CHAT]")) {
+        if let Some((_, r)) = l.split_once("Reloading ResourceManager: ") {
+            out.extend(r.split(", ").map(|x| x.trim().trim_start_matches("file/").to_string()).filter(|x| pack_word(x).is_some()));
+        }
+    }
+    out.into_iter().collect()
+}
+const PACK_WHY: &str = "Such a pack shows ores, caves or invisible players through walls, and nearly every server forbids it.";
+
+pub fn packs(c: &Ctx, o: &mut Out) {
+    const CHECK: &str = "Minecraft texture packs";
+    let roots = roots(c);
+    if roots.is_empty() {
+        return o.skip(CHECK, "No Minecraft folder was found in the usual places.");
+    }
+    let (found, options) = (Mutex::new(vec![]), Mutex::new(vec![]));
+    let done = walk(roots.iter().map(|r| (r.clone(), 5)).collect(), Duration::from_secs(15), |name, path, m| {
+        let low = name.to_lowercase();
+        let up = path.parent().and_then(|p| p.file_name()).map_or(String::new(), |x| x.to_string_lossy().to_lowercase());
+        if has(&["resourcepacks", "texturepacks", "shaderpacks"], &up) {
+            if m.is_dir() || low.ends_with(".zip") || low.ends_with(".rar") || low.ends_with(".7z") {
+                found.lock().unwrap().push((path.to_path_buf(), m.creation_time(), m.is_dir(), up == "shaderpacks"));
+            }
+            return false;
+        }
+        if low == "options.txt" {
+            options.lock().unwrap().push((path.to_path_buf(), m.last_write_time()));
+        }
+        m.is_dir() && !is_link(m) && !has(&["assets", "libraries", "saves", "screenshots", "cache", "jre", "java", "logs", "mods", "versions", "config", "runtime", "natives", "node_modules", "webcache2", "replay_recordings"], &low)
+    });
+    if !done {
+        o.skip(CHECK, "Stopped after 15 seconds; not every folder was looked at.");
+    }
+    let mut found = found.into_inner().unwrap();
+    found.sort();
+    let mut rows = vec![];
+    let mut here = HashSet::new();
+    // Old versions of the game write the settings in another encoding, so only plain letters are compared.
+    let plain = |n: &str| n.chars().filter(|c| c.is_ascii_alphanumeric()).collect::<String>().to_lowercase();
+    // The same pack is often in several game folders; that is one finding.
+    let mut told: BTreeMap<(String, String), Vec<(String, Ft)>> = BTreeMap::new();
+    for (p, made, dir, shader) in &found {
+        let (shown, name) = (p.to_string_lossy().into_owned(), p.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()));
+        here.insert(plain(&name));
+        // What the pack says about itself, and its folders, stay when the file is renamed.
+        let says = |b: Option<Vec<u8>>| b.and_then(|b| Json::parse(&text_of(&b))).and_then(|j| pack_word(j.get("pack").get("description").text()));
+        let (blocks, inner) = if *shader {
+            (vec![], None)
+        } else if *dir {
+            let read = |f: &str| std::fs::read(p.join(f)).ok().filter(|b| b.len() < 4 << 20);
+            (invisible_blocks(read), says(read("pack.mcmeta")).or_else(|| p.join("assets\\minecraft\\models\\block\\xray").is_dir().then_some("x-ray")))
+        } else {
+            Zip::open(p).map_or((vec![], None), |z| {
+                let at: HashMap<&str, usize> = z.items.iter().enumerate().map(|(i, x)| (x.name.as_str(), i)).collect();
+                let read = |f: &str| at.get(f).and_then(|i| z.read(&z.items[*i], 4 << 20));
+                (invisible_blocks(read), says(read("pack.mcmeta")).or_else(|| z.items.iter().any(|x| x.name.starts_with("assets/minecraft/models/block/xray")).then_some("x-ray")))
+            })
+        };
+        let mut note = String::new();
+        if blocks.len() >= 3 {
+            told.entry(("A texture pack makes ordinary blocks see-through (x-ray)".into(), format!("{name}: {}", blocks.join(", ")))).or_default().push((shown.clone(), *made));
+            note = format!("see-through: {}", blocks.join(", "));
+        } else if let Some(w) = pack_word(&name).or(inner) {
+            told.entry((format!("A texture pack is made for '{w}'"), name.clone())).or_default().push((shown.clone(), *made));
+            note = w.into();
+        } else if let Some(h) = test_name(&name).filter(|h| h.level != Info) {
+            o.add(h.level, CHECK, matches("Name of a texture pack", &h), &shown[..], *made);
+            note = format!("name match: {}", h.word);
+        }
+        rows.push(row![fmt(*made), shown, if *shader { "shaders" } else { "textures" }, note]);
+    }
+    for ((title, what), v) in told {
+        let more = if v.len() > 1 { format!(" and in {} more game folder(s)", v.len() - 1) } else { String::new() };
+        o.add(Medium, CHECK, title, format!("{what}. In {}{more}. {PACK_WHY}", parent(&v[0].0)), v.iter().map(|x| x.1).max().unwrap_or(0));
+    }
+    // Packs switched on in the settings. The setting stays when the file is deleted.
+    let mut lost = vec![];
+    for (p, when) in options.into_inner().unwrap() {
+        for l in read_text(&p).lines() {
+            let Some(v) = l.strip_prefix("resourcePacks:").or_else(|| l.strip_prefix("incompatibleResourcePacks:")) else { continue };
+            for n in chosen(v) {
+                let gone = !here.contains(&plain(&n));
+                if let Some(w) = pack_word(&n) {
+                    o.add(Medium, CHECK, format!("The texture pack that is switched on is named after '{w}'"), format!("{n}, in {}{}. {PACK_WHY}", p.display(), gone_text(gone)), when);
+                    rows.push(row![fmt(when), n, "switched on", w]);
+                } else if gone && [".zip", ".rar"].contains(&ext_of(&n).as_str()) {
+                    lost.push(n);
+                }
+            }
+        }
+    }
+    quiet(o, CHECK, "texture pack(s) are switched on in the settings, but their file is gone", lost, "They were deleted or renamed after the last game.");
+    o.note(format!("{} packs", found.len()));
+    newest_first(&mut rows);
+    o.section("Minecraft texture packs and shaders", &["Added", "Pack", "Kind", "Note"], rows);
+}
+
+/// Mods and packs the running game holds open, also those deleted since it started.
+pub fn open(c: &Ctx, o: &mut Out) {
+    const CHECK: &str = "Files Minecraft has open";
+    let games = c.games();
+    if games.is_empty() {
+        return o.skip(CHECK, "Minecraft is not running.");
+    }
+    let mut rows = vec![];
+    for g in games {
+        let files = match open_files(g.pid) {
+            Ok(f) => f,
+            Err(e) => {
+                o.skip(CHECK, format!("{} (PID {}): {e}", g.name, g.pid));
+                continue;
+            }
+        };
+        o.note(format!("{} (PID {}): {} files open", g.name, g.pid, files.len()));
+        let java = parent(parent(&g.path)).to_string();
+        for f in files {
+            let (low, name) = (f.to_lowercase(), leaf(&f));
+            let deleted = low.contains("\\$extend\\$deleted\\");
+            let e = ext_of(&f);
+            // A deleted file has a number for a name, so its kind is unknown. Java deletes its own temporary files too.
+            if !(deleted || has(&[".jar", ".zip", ".litemod", ".disabled", ".dll"], &e)) || (!deleted && (starts(&f, &java) || c.in_windows(&f))) {
+                continue;
+            }
+            let mut note = "";
+            if deleted {
+                note = "deleted while open";
+            } else if let Some(h) = test_name(&f).filter(|h| h.level != Info) {
+                o.add(h.level, CHECK, matches("A file the game has open", &h), &f[..], g.started);
+                note = "name match";
+            } else if low.contains("\\resourcepacks\\") && pack_word(name).is_some() {
+                o.add(Medium, CHECK, "The game is using a texture pack for seeing through walls", format!("{f}. {PACK_WHY}"), g.started);
+                note = "see-through pack";
+            } else if e == ".jar" && c.loose(&f) && !c.ordinary(&f) && !c.dev(&f) {
+                o.add(Medium, CHECK, "The game has a Java program from a user folder open", format!("{f}. Mods belong in the mods folder; a client that is injected comes from elsewhere."), g.started);
+                note = "outside the game folders";
+            } else if low.contains("\\libraries\\") || low.contains("\\versions\\") {
+                continue;
+            }
+            rows.push(row![g.name, f, note]);
+        }
+        let n = rows.iter().filter(|r: &&Vec<String>| r[2] == "deleted while open").count();
+        if n > 0 {
+            o.add(Info, CHECK, format!("{n} file(s) the game has open were deleted since it started"), "Windows keeps such a file until the game closes, but no longer its name. Launchers and Java clean up temporary files like this; so does a client that hides itself. Compare with the deleted files in the USN journal.", g.started);
+        }
+    }
+    rows.truncate(600);
+    o.section("Minecraft process: mods, packs and libraries it has open", &["Process", "File", "Note"], rows);
 }
 
 /// Player names stored by launchers. The same files hold login tokens; only the name and the public number are taken out.
@@ -616,11 +905,32 @@ pub fn accounts(c: &Ctx, o: &mut Out) {
             }
         }
     }
-    let mut names: Vec<&str> = rows.iter().map(|r| r[0].as_str()).collect();
+    let mut names: Vec<String> = rows.iter().map(|r| r[0].clone()).collect();
     names.sort();
     names.dedup();
     if !names.is_empty() {
         o.add(Info, CHECK, format!("{} Minecraft account(s) are stored on this PC", names.len()), format!("{}. Compare them with your ban list.", names.join(", ")), 0);
+    }
+    // Names the game itself keeps. Those of other players on a server or in a shared world land there too.
+    let mut dirs = roots(c);
+    for d in dirs.clone() {
+        for (_, p, _) in list(&d).into_iter().filter(|x| x.2.is_dir()).take(200) {
+            dirs.extend([p.join(".minecraft"), p.join("minecraft"), p]);
+        }
+    }
+    let mut cached = vec![];
+    for f in dirs.iter().flat_map(|d| ["usercache.json", "usernamecache.json"].map(|n| d.join(n))) {
+        let Ok(m) = std::fs::metadata(&f) else { continue };
+        for n in crate::more::cached_names(&f.to_string_lossy()).into_iter().take(40) {
+            if !names.contains(&n) && !cached.contains(&n) {
+                cached.push(n.clone());
+                rows.push(row![n, "", f.file_name().map_or(String::new(), |x| x.to_string_lossy().into_owned()), fmt(m.last_write_time())]);
+            }
+        }
+    }
+    if !cached.is_empty() {
+        let more = if cached.len() > 8 { format!(" and {} more", cached.len() - 8) } else { String::new() };
+        o.add(Info, CHECK, format!("{} more player name(s) are in the game's own lists", cached.len()), format!("{}{more}. They can be other accounts of this player, or people met on a server.", cached.iter().take(8).cloned().collect::<Vec<_>>().join(", ")), 0);
     }
     o.section("Minecraft accounts", &["Name", "Id", "Launcher", "FileChanged"], rows);
 }
@@ -628,6 +938,57 @@ pub fn accounts(c: &Ctx, o: &mut Out) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pack_names() {
+        for n in ["Xray_Ultimate_1.21_v5.0.3.zip", "X-Ray.zip", "§cXRay Ultimate", "my x ray pack", "Anti-Invis [Overlay].zip"] {
+            assert!(pack_word(n).is_some(), "{n}");
+        }
+        for n in ["Vanilla x Raytracing.zip", "Foxray 16x.zip", "Made by XrayWizz", "Faithful 32x.zip", "FullBright.zip", "Maxray.zip"] {
+            assert!(pack_word(n).is_none(), "{n}");
+        }
+        assert_eq!(chosen("[\"vanilla\",\"file/X-Ray.zip\"]"), ["vanilla", "X-Ray.zip"]);
+        assert_eq!(packs_in_log("[Render thread/INFO]: Reloading ResourceManager: vanilla, fabric, file/XRay.zip\n[CHAT] Reloading ResourceManager: file/xray2.zip"), ["XRay.zip"]);
+    }
+    /// A PNG of 16 x 16 points, unpacked inside, all as solid as `alpha`.
+    fn png(alpha: u8) -> Vec<u8> {
+        let mut raw = vec![];
+        for y in 0..16 {
+            // The first line as it is, the others as the difference to the one above.
+            raw.push(if y == 0 { 0 } else { 2 });
+            raw.extend((0..16).flat_map(|_| if y == 0 { [90, 90, 90, alpha] } else { [0; 4] }));
+        }
+        let mut z = vec![0x78, 1, 1];
+        z.extend((raw.len() as u16).to_le_bytes());
+        z.extend((!(raw.len() as u16)).to_le_bytes());
+        z.extend(&raw);
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        for (kind, body) in [(b"IHDR", [0, 0, 0, 16, 0, 0, 0, 16, 8, 6, 0, 0, 0].to_vec()), (b"IDAT", z), (b"IEND", vec![])] {
+            out.extend((body.len() as u32).to_be_bytes());
+            out.extend(kind);
+            out.extend(body);
+            out.extend([0; 4]);
+        }
+        out
+    }
+    #[test]
+    fn invisible_stone() {
+        assert_eq!((see_through(&png(0)), see_through(&png(255)), see_through(b"no picture")), (Some(true), Some(false), None));
+        let clear = |f: &str| f.contains("/block/") && f.ends_with(".png") && ["stone.png", "dirt.png", "tuff.png"].iter().any(|n| f.ends_with(&format!("/{n}")));
+        assert_eq!(invisible_blocks(|f| Some(png(if clear(f) { 0 } else { 255 })).filter(|_| f.ends_with(".png"))), ["stone", "dirt", "tuff"]);
+        assert!(invisible_blocks(|f| f.ends_with(".json").then(|| b"{\"parent\": \"block/cube_all\"}".to_vec())).is_empty());
+        assert_eq!(invisible_blocks(|f| f.contains("models/block/sand").then(|| b"{ \"elements\": [ ] }".to_vec())), ["sand"]);
+        // A frame instead of a block, reached over a block state and a parent; and a whole block.
+        let frame = r##"{"elements":[{"from":[0,0,0],"to":[16,16,0.5],"faces":{"east":{},"up":{}}},{"from":[0,0,15.5],"to":[16,16,16],"faces":{"west":{}}}]}"##;
+        let whole = r##"{"elements":[{"from":[0,0,0],"to":[16,16,16],"faces":{"down":{},"up":{},"north":{},"south":{},"west":{},"east":{}}}]}"##;
+        let pack = |base: &'static str| move |f: &str| Some(match f {
+            "assets/minecraft/blockstates/stone.json" => r##"{"variants":{"":[{"model":"minecraft:block/x/stone"},{"model":"block/x/stone","y":180}]}}"##,
+            "assets/minecraft/models/block/x/stone.json" => r##"{"parent":"minecraft:block/x/cube","textures":{}}"##,
+            "assets/minecraft/models/block/x/cube.json" => base,
+            _ => return None,
+        }.as_bytes().to_vec());
+        assert_eq!(invisible_blocks(pack(frame)), ["stone"]);
+        assert!(invisible_blocks(pack(whole)).is_empty());
+    }
     fn args(s: &str) -> Vec<String> {
         split(s)
     }

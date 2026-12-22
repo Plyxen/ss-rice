@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 macro_rules! row { ($($x:expr),* $(,)?) => { vec![$(($x).to_string()),*] }; }
 
 pub type Rows = Vec<Vec<String>>;
+pub const ODD: &str = "Windows only does that when it is asked in an unusual way, which hides the program from most lists.";
 const VER: &str = "SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion";
 pub const EXPLORER: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer";
 
@@ -919,7 +920,8 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
         let gone = known && c.gone(&e.path);
         let shown = if e.path.is_empty() { e.exe.clone() } else { e.path.clone() };
         let (mut sig_text, mut note) = (String::new(), String::new());
-        let touched: Vec<&String> = if game || game_folder(&e.path) { vec![] } else { e.opened.iter().filter(|p| game_folder(p)).collect() };
+        // The folder rule knows the folders of CS only.
+        let touched: Vec<&String> = if mc || game || game_folder(&e.path) { vec![] } else { e.opened.iter().filter(|p| game_folder(p)).collect() };
         // New on this PC, or kept in a place where downloads land; not a compiler's output or an installer.
         let usual = c.dev(&e.path) || c.ordinary(&e.path);
         let fresh = e.first >= c.since && c.loose(&e.path);
@@ -939,6 +941,8 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
         }
         if in_window && crate::bypass::from_stream(&e.path) {
             o.add(High, CHECK, "A program was started out of a hidden data stream", &e.path[..], last);
+        } else if in_window && known && crate::more::odd_ending(&e.path) {
+            o.add(if usual { Info } else { Medium }, CHECK, "A program ran from a file that does not end in .exe", format!("{}{}. {ODD}", e.path, gone_text(gone)), last);
         }
         if in_window && !game {
             // One toolchain is one line: grouped by install folder, at most seven parts deep.
@@ -1005,7 +1009,7 @@ pub fn prefetch(c: &Ctx, o: &mut Out) {
             let code = touched.iter().any(|p| has(&[".dll", ".exe"], &ext_of(p)));
             if !trusted {
                 // An earlier run of this scanner reads the game files too. A copy that is still there is told by its contents, not by its name.
-                let own = if gone { own_name(&leaf(&e.path).to_lowercase()) } else { known && own_copy(&e.path) };
+                let own = if known && !gone { own_copy(&e.path) } else { own_name(&e.exe.to_lowercase()) };
                 let l = if code && !own && !c.dev(&e.path) { Medium } else { Info };
                 let hint = if own { " It looks like an earlier run of ss-rice; if nobody ran it here before, look at this program." } else { "" };
                 o.add(l, CHECK, "A program that is unsigned or gone opened files in the game folder", format!("{shown} ({status}) opened {} game file(s), for example {sample}. It ran {} time(s){}.{hint}", touched.len(), e.runs, if in_focus { ", the last one around the game session" } else { "" }), last);
@@ -1100,6 +1104,8 @@ pub fn bam(c: &Ctx, o: &mut Out) {
                 let recent = when >= c.since;
                 if recent && crate::bypass::from_stream(&p) {
                     o.add(High, CHECK, "A program was started out of a hidden data stream", &p[..], when);
+                } else if recent && p.contains('\\') && crate::more::odd_ending(&p) {
+                    o.add(if c.dev(&p) || c.ordinary(&p) { Info } else { Medium }, CHECK, "A program ran from a file that does not end in .exe", format!("{p}{}. {ODD}", gone_text(gone)), when);
                 }
                 if let Some(h) = test_name(&p) {
                     let (l, s) = c.resolve(&h, &p);
@@ -1373,13 +1379,14 @@ pub fn process_memory(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "Process memory";
     let mut targets: Vec<(String, u32)> = c.procs.iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe")).map(|p| ("explorer.exe".into(), p.pid)).collect();
     if c.admin {
-        for n in ["DPS", "PcaSvc", "DiagTrack"] {
+        // Appinfo starts what is run as administrator.
+        for n in ["DPS", "PcaSvc", "DiagTrack", "Appinfo"] {
             if let Some(s) = c.services.iter().find(|s| s.name.eq_ignore_ascii_case(n) && s.pid > 0) {
                 targets.push((format!("the {n} service"), s.pid));
             }
         }
     } else {
-        o.skip(CHECK, "The DPS, PcaSvc and DiagTrack services need administrator rights; only explorer.exe was read.");
+        o.skip(CHECK, "The DPS, PcaSvc, DiagTrack and Appinfo services need administrator rights; only explorer.exe was read.");
     }
     let reports: Vec<_> = std::thread::scope(|s| {
         let hs: Vec<_> = targets.iter().map(|(l, pid)| (l, s.spawn(|| program_paths(*pid, Duration::from_secs(45))))).collect();
@@ -1387,6 +1394,7 @@ pub fn process_memory(c: &Ctx, o: &mut Out) {
     });
     let (mut rows, mut seen, mut flagged, mut gone_n) = (vec![], HashSet::new(), 0, 0);
     let mut builds: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut elevated = vec![];
     for (label, rep) in reports {
         let rep = match rep {
             Ok(r) => r,
@@ -1398,8 +1406,19 @@ pub fn process_memory(c: &Ctx, o: &mut Out) {
         if rep.timed_out {
             o.skip(CHECK, format!("{label}: stopped after 45 seconds; results are partial."));
         }
+        for t in &rep.edited {
+            o.add(Medium, CHECK, "The memory of a running program was opened in a memory editor", format!("{t}, a window title still held by {label}. The number in brackets is the program's process id, the rest the place in its memory. Traces are wiped by hand this way."), 0);
+            rows.push(row![label, t, "memory editor window"]);
+        }
+        for t in rep.wmi.iter().filter(|t| seen.insert(t.to_lowercase())) {
+            o.add(Medium, CHECK, "A program was started through WMI", format!("{t}, still held by {label}. Started like this, a program is missing from Explorer's own records."), 0);
+            rows.push(row![label, t, "started through WMI"]);
+        }
         let mut paths: Vec<String> = rep.paths.iter().map(|p| c.device_path(p)).collect();
         paths.sort();
+        if label.contains("Appinfo") {
+            elevated.extend(paths.iter().filter(|p| p.to_lowercase().ends_with(".exe") && !c.system_area(p)).cloned());
+        }
         for p in paths {
             if !seen.insert(p.to_lowercase()) {
                 continue;
@@ -1446,10 +1465,17 @@ pub fn process_memory(c: &Ctx, o: &mut Out) {
     if gone_n > 0 {
         o.add(Info, CHECK, format!("{gone_n} program(s) seen since sign-in no longer exist"), "Listed in the report section \"Process memory: program paths worth a look\". Old installers look the same; compare the names with the deleted-file times from the USN journal.", 0);
     }
-    let (mut build_rows, mut doubles) = (vec![], vec![]);
+    let (mut build_rows, mut doubles, mut odd) = (vec![], vec![], vec![]);
     for (name, mut stamps) in builds {
         stamps.sort();
         let hit = test_name(&name);
+        if crate::more::odd_ending(&name) {
+            odd.push(name.clone());
+            build_rows.push(row![name, stamps.join(", "), "does not end in .exe"]);
+            if hit.is_none() {
+                continue;
+            }
+        }
         if let Some(h) = &hit {
             o.add(c.resolve(h, &name).0, CHECK, matches("Program recorded by the DPS service", h), &name[..], 0);
         }
@@ -1469,6 +1495,9 @@ pub fn process_memory(c: &Ctx, o: &mut Out) {
             build_rows.push(row![name, stamps.join(", "), note]);
         }
     }
+    for n in odd.iter().take(10) {
+        o.add(Medium, CHECK, "A program ran from a file that does not end in .exe", format!("{n}, recorded by the DPS service since the last boot. {ODD}"), 0);
+    }
     const SWAP: &str = "A cheat swapped for a clean file of the same name looks like this; so do updates, a compiler rebuilding its output, or two installed copies.";
     if doubles.len() > 6 {
         let sample = doubles.iter().take(6).map(|d| d.0.as_str()).collect::<Vec<_>>().join(", ");
@@ -1479,6 +1508,9 @@ pub fn process_memory(c: &Ctx, o: &mut Out) {
         }
     }
     o.section("Process memory: program paths worth a look", &["SeenBy", "Path", "Note"], rows);
+    elevated.sort_by_key(|p| p.to_lowercase());
+    elevated.dedup_by_key(|p| p.to_lowercase());
+    o.section("Process memory: programs that asked for administrator rights since boot", &["Program", "FileExists"], elevated.into_iter().take(200).map(|p| row![p, yes(!c.gone(&p))]).collect());
     o.section("Process memory: DPS program records (name matches and double builds)", &["Program", "BuildTimes", "Note"], build_rows);
 }
 
@@ -1564,6 +1596,11 @@ pub fn wipes(line: &str) -> bool {
         || pair(&["cipher"], "/w")
         || l.contains("cipher /w")
 }
+/// Commands that start a program in a roundabout way, so that Explorer does not note it.
+pub fn roundabout(line: &str) -> bool {
+    let l = line.to_lowercase();
+    wmi_start(line).is_some() || (l.contains("win32_process") && l.contains("create") && l.len() < 600)
+}
 pub fn other_traces(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "Other execution traces";
     let mut rows = vec![];
@@ -1597,6 +1634,9 @@ pub fn other_traces(c: &Ctx, o: &mut Out) {
     let history = read_text(format!("{}\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt", c.roaming));
     for line in history.lines().filter(|l| wipes(l)).take(15) {
         o.add(Medium, CHECK, "A trace-wiping command is in the PowerShell history", cut(line.trim(), 200), 0);
+    }
+    for line in history.lines().filter(|l| roundabout(l)).take(10) {
+        o.add(Medium, CHECK, "A command in the PowerShell history starts a program through WMI", cut(line.trim(), 200), 0);
     }
     newest_first(&mut rows);
     o.section(format!("Other execution traces in the last {} h, plus name matches", c.hours), &["When", "Source", "Name"], rows);
@@ -1745,7 +1785,8 @@ pub fn usn(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "USN journal";
     let (mut rows, mut journals, mut pf, mut pending, mut plain) = (vec![], vec![], vec![], vec![], vec![]);
     let mut seen = HashSet::new();
-    let playing = if c.game == sigs::Game::Minecraft { c.games().iter().map(|g| g.started).filter(|t| *t > 0).min().unwrap_or(0) } else { 0 };
+    let (mut fetched, mut random, mc) = (vec![], vec![], c.game == sigs::Game::Minecraft);
+    let playing = if mc { c.games().iter().map(|g| g.started).filter(|t| *t > 0).min().unwrap_or(0) } else { 0 };
     let list: Vec<&Drive> = c.fixed_drives().filter(|d| d.ntfs).collect();
     let reports: Vec<_> = std::thread::scope(|s| {
         let hs: Vec<_> = list.iter().map(|d| (d.letter.clone(), s.spawn(|| read_usn(&d.letter, c.since, Duration::from_secs(90))))).collect();
@@ -1806,6 +1847,7 @@ pub fn usn(c: &Ctx, o: &mut Out) {
                 (Change::Deleted, false) => "file deleted",
                 (Change::Renamed, _) => "renamed",
                 (Change::Replaced, _) => "content replaced",
+                (Change::Downloaded, _) => "downloaded",
             };
             // Windows rewrites its own memory files all the time.
             if it.change == Change::Replaced && it.parent.len() == 2 && has(&["pagefile.sys", "hiberfil.sys", "swapfile.sys"], &it.name.to_lowercase()) {
@@ -1825,6 +1867,22 @@ pub fn usn(c: &Ctx, o: &mut Out) {
             }
             let mut matched = false;
             let mut listed = recent && !it.is_dir;
+            if it.change == Change::Downloaded {
+                // A file that is still there is looked at by the name checks.
+                let gone = !known || c.gone(&full);
+                if let Some(h) = hit.filter(|_| gone) {
+                    o.add(c.resolve(&h, &full).0, CHECK, matches("Downloaded file that is gone now", &h), &full[..], it.when);
+                    matched = true;
+                } else if gone && !c.ordinary(&full) && !c.dev(&full) {
+                    fetched.push(full.clone());
+                }
+                rows.push((matched, row![fmt(it.when), if gone { "downloaded, gone now" } else { kind }, full]));
+                continue;
+            }
+            // Doomsday, a Minecraft cheat, unpacks itself into a DLL with ten random letters.
+            if mc && e == ".dll" && recent && it.name.len() == 14 && it.parent.eq_ignore_ascii_case(&c.temp) && it.name[..10].bytes().all(|b| b.is_ascii_alphanumeric()) && it.name[..10].bytes().any(|b| b.is_ascii_uppercase()) {
+                random.push(it.name.clone());
+            }
             if it.change == Change::Deleted && e == ".pf" && it.parent.to_lowercase().ends_with("\\windows\\prefetch") {
                 if recent {
                     pf.push((it.when, it.name.clone()));
@@ -1850,14 +1908,14 @@ pub fn usn(c: &Ctx, o: &mut Out) {
                 let title = match it.change {
                     Change::Deleted => "A mod was deleted while Minecraft was running",
                     Change::Replaced => "A mod was overwritten while Minecraft was running",
-                    Change::Renamed => "A mod was renamed while Minecraft was running",
+                    Change::Renamed | Change::Downloaded => "A mod was renamed while Minecraft was running",
                 };
                 pending.push(Pending { title, folder: it.parent.clone(), name: it.name.clone(), detail: detail.clone(), when: it.when });
             } else if recent && !it.is_dir && known && c.user_area(&full) {
                 let title = match it.change {
                     Change::Deleted => "A program that had been started was deleted",
                     Change::Replaced => "Program file was overwritten in place",
-                    Change::Renamed => "Program renamed to a different file type",
+                    Change::Renamed | Change::Downloaded => "Program renamed to a different file type",
                 };
                 let usual = c.dev(&full) || c.ordinary(&full);
                 let worth = !usual && match it.change {
@@ -1866,7 +1924,7 @@ pub fn usn(c: &Ctx, o: &mut Out) {
                         || (e == ".dll" && [&c.desktop, &c.downloads, &c.documents].iter().any(|d| d.eq_ignore_ascii_case(&it.parent))),
                     // Swapping leaves an unsigned file that has been started; an update of a signed program does not.
                     Change::Replaced => sigs::is_program(&full) && c.was_run(&full) && !c.gone(&full) && !c.sig(&full).known(),
-                    Change::Renamed => !has(&[".crdownload", ".part", ".download", ".tmp", ".partial", ".opdownload"], &ext_of(&it.old)),
+                    Change::Renamed | Change::Downloaded => ext_of(&it.old) != ".tmp" && !has(UNFINISHED, &ext_of(&it.old)),
                 };
                 if worth {
                     pending.push(Pending { title, folder: it.parent.clone(), name: it.name.clone(), detail: detail.clone(), when: it.when });
@@ -1881,6 +1939,8 @@ pub fn usn(c: &Ctx, o: &mut Out) {
     }
     let n = grouped(o, CHECK, pending, 40, "");
     quiet(o, CHECK, "other program(s) or archive(s) in user folders were deleted, renamed or rewritten", plain, "None is on record as started, or it belongs to an installer or a software project. The report section lists them.");
+    quiet(o, CHECK, "program(s) or archive(s) were downloaded in the scan window and are gone from that place", fetched, "Deleted, moved or renamed since. The names come from the browser's last step of a download.");
+    quiet(o, CHECK, "DLL(s) with ten random letters were in the Temp folder", random, "The Minecraft cheat Doomsday unpacks itself like this; so do some installers and Java libraries.");
     if n > 40 {
         o.skip(CHECK, format!("{n} deletion or rename findings in user folders; only the first 40 are listed as findings. The rest are in the report section."));
     }
@@ -2609,9 +2669,18 @@ pub fn macros(c: &Ctx, o: &mut Out) {
     }
     // Other mouse software. What a macro does is not readable there, so only its time is given.
     let (pf86, r, l) = (env("ProgramFiles(x86)"), &c.roaming, &c.localdata);
-    for (maker, dir) in [("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\UserLog")), ("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\Data")), ("Glorious", format!("{l}\\BY-COMBO2")), ("Glorious", format!("{r}\\BY-COMBO2")),
+    let mut mice: Vec<(&str, String)> = vec![("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\UserLog")), ("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\Data")), ("Glorious", format!("{l}\\BY-COMBO2")), ("Glorious", format!("{r}\\BY-COMBO2")),
         ("ROCCAT", format!("{r}\\ROCCAT\\SWARM\\macro")), ("Corsair iCUE", format!("{r}\\Corsair\\CUE5\\profiles")), ("Corsair iCUE", format!("{r}\\Corsair\\CUE4\\profiles")), ("SteelSeries", format!("{}\\SteelSeries\\SteelSeries Engine 3\\db", c.progdata)),
-        ("Xenon200", format!("{pf86}\\Xenon200\\Configs")), ("Alienware", format!("{}\\Alienware\\AlienWare Command Center\\fxmetadata", c.progdata))] {
+        ("Xenon200", format!("{pf86}\\Xenon200\\Configs")), ("Asus", format!("{}\\ASUS\\ROG\\ROG Armoury\\common", c.documents)), ("Motospeed", format!("{pf86}\\MotoSpeed Gaming Mouse")), ("Blackweb", format!("{}\\Blackweb Gaming AP\\config", c.sysdrive)),
+        ("Cooler Master", format!("{pf86}\\CoolerMaster\\MasterPlus\\macro")), ("Mars Gaming", format!("{pf86}\\MARSGAMING\\MMGX\\modules\\macro")), ("Krom", format!("{l}\\VirtualStore\\Program Files (x86)\\KROM KOLT\\Config")), ("Noganet", format!("{}\\AYAX GamingMouse", env("ProgramFiles"))),
+        ("Bloody", format!("{pf86}\\Bloody7\\Bloody7\\Data\\Mouse\\English\\ScriptsMacros\\GunLib")), ("Alienware", format!("{}\\Alienware\\AlienWare Command Center\\fxmetadata", c.progdata))];
+    // Redragon and others name the folder after the mouse.
+    for (n, p, _) in list(&c.documents).into_iter().filter(|x| x.0.ends_with(" Gaming Mouse")) {
+        o.note(format!("mouse software folder: {n}"));
+        mice.push(("Redragon", format!("{}\\MacroDB", p.display())));
+    }
+    mice.extend(list(&pf86).into_iter().filter(|x| x.0.starts_with("Driver ")).flat_map(|x| ["INI_CN", "INI_EN"].map(|d| ("Kolke", format!("{}\\{d}\\Macro", x.1.display())))));
+    for (maker, dir) in mice {
         let newest = Mutex::new((0, String::new()));
         walk(vec![(dir.clone().into(), 3)], Duration::from_secs(3), |_, p, m| {
             if !m.is_dir() {
@@ -2639,14 +2708,15 @@ pub fn macros(c: &Ctx, o: &mut Out) {
                 }
                 continue;
             }
-            if ext_of(&name) != ".ahk" || m.len() > 1 << 20 {
+            let auto_it = ext_of(&name) == ".au3";
+            if !(auto_it || ext_of(&name) == ".ahk") || m.len() > 1 << 20 {
                 continue;
             }
             let t = read_text(&p).to_lowercase();
             let any = |v: &[&'static str]| v.iter().find(|w| t.contains(**w)).copied();
             let moves = any(&["mouse_event", "mousemove", "mouseclick", "click"]).is_some();
             let flat = t.replace([' ', '"'], "");
-            let held = ["getkeystate(lbutton", "getkeystate(rbutton", "lbutton::", "rbutton::"].iter().any(|w| flat.contains(w));
+            let held = ["getkeystate(lbutton", "getkeystate(rbutton", "lbutton::", "rbutton::", "_ispressed(01", "_ispressed(02"].iter().any(|w| flat.contains(w));
             let word = any(&["trigger bot", "triggerbot", "aimbot", "aim bot", "aim assist", "aimassist", "aimlock", "autofire", "auto fire", "rapidfire", "rapid fire", "pixelsearch", "pixelgetcolor"]).or_else(|| any(match c.game {
                 sigs::Game::Cs => &["recoil", "bhop", "bunny", "csgo", "cs2", "counter-strike", "counter strike", "autoshoot", "autostrafe"],
                 sigs::Game::Minecraft => &["minecraft", "javaw", "autoclick", "auto click", "jitter", "butterfly", "crystal"],
@@ -2657,10 +2727,11 @@ pub fn macros(c: &Ctx, o: &mut Out) {
                 note += "moves or clicks the mouse while a mouse button is held";
             }
             let shown = p.to_string_lossy();
+            let tool = if auto_it { "AutoIt" } else { "AutoHotkey" };
             if !note.is_empty() {
-                o.add(Medium, CHECK, "An AutoHotkey script looks like a game macro", format!("{shown} ({note})"), m.last_write_time());
+                o.add(Medium, CHECK, format!("An {tool} script looks like a game macro"), format!("{shown} ({note})"), m.last_write_time());
             }
-            rows.push(row!["AutoHotkey script", shown, fmt(m.last_write_time()), note]);
+            rows.push(row![format!("{tool} script"), shown, fmt(m.last_write_time()), note]);
         }
     }
     for p in c.procs.iter().filter(|p| p.name.to_lowercase().starts_with("autohotkey")) {

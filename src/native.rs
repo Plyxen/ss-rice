@@ -359,9 +359,32 @@ pub struct PathReport {
     pub paths: HashSet<String>,
     /// Name and build time kept by the Diagnostic Policy Service.
     pub dps: HashSet<(String, String)>,
+    /// Window titles of a memory editor: "program.exe (1234) (0x7ff000 - 0x7ff100)".
+    pub edited: HashSet<String>,
+    /// Commands that start a program through WMI.
+    pub wmi: HashSet<String>,
 }
 fn alpha(c: u16) -> bool {
     c < 128 && (c as u8).is_ascii_alphabetic()
+}
+/// The part of a text that is the title of a memory editor window.
+fn editor_title(t: &str) -> Option<String> {
+    let mid = t.find(") (0x")?;
+    let pid = t[..mid].rfind('(')?;
+    let digits = |x: &str, hex: bool| !x.is_empty() && x.len() <= 16 && x.bytes().all(|b| if hex { b.is_ascii_hexdigit() } else { b.is_ascii_digit() });
+    let end = t[mid + 5..].find(')')? + mid + 5;
+    let (a, b) = t[mid + 5..end].split_once(" - 0x")?;
+    let name = t[..pid].trim_end();
+    let name = &name[name.rfind(['"', '\\', '|', '>']).map_or(0, |i| i + 1)..];
+    (digits(&t[pid + 1..mid], false) && digits(a, true) && digits(b, true) && name.contains('.') && name.len() <= 80).then(|| format!("{name}{}", &t[pid - (pid > 0 && t.as_bytes()[pid - 1] == b' ') as usize..=end]))
+}
+/// "wmic process call create <program>" and what follows, when a program is named.
+pub fn wmi_start(t: &str) -> Option<String> {
+    let low = t.to_ascii_lowercase();
+    let at = low.find("process call create")?;
+    let rest = low[at + 19..].trim_start_matches([' ', '"', '\'', '\\']);
+    let from = low[..at].rfind("wmic").unwrap_or(at);
+    (rest.len() >= 4 && !rest.starts_with(['<', '[', '.', '`', '*']) && (rest.contains('.') || rest.contains('\\'))).then(|| t[from..].chars().take(200).collect::<String>().trim().to_string())
 }
 fn run_of_text(run: &[u16], rep: &mut PathReport) {
     let is_ext = |p: usize| {
@@ -376,10 +399,20 @@ fn run_of_text(run: &[u16], rep: &mut PathReport) {
         if let Some(end) = run[2..].iter().take(260).position(|c| *c == 33).map(|i| i + 2) {
             if end > 6 && end + 20 < run.len() && run[end + 5] == 47 && run[end + 8] == 47 && run[end + 11] == 58 && run[end + 20] == 33 {
                 let name = String::from_utf16_lossy(&run[2..end]).to_lowercase();
-                if name.ends_with(".exe") {
-                    rep.dps.insert((name, String::from_utf16_lossy(&run[end + 1..end + 20])));
-                }
+                rep.dps.insert((name, String::from_utf16_lossy(&run[end + 1..end + 20])));
             }
+        }
+    }
+    for p in 4..run.len() - 3 {
+        // ") (0x"
+        if run[p] == 48 && run[p + 1] == 120 && run[p - 1] == 40 && run[p - 2] == 32 && run[p - 3] == 41 && rep.edited.len() < 200 {
+            rep.edited.extend(editor_title(&String::from_utf16_lossy(run)));
+            break;
+        }
+        // "l create"
+        if run[p] | 0x20 == 108 && run[p + 1] == 32 && run[p + 2] | 0x20 == 99 && run[p + 3] | 0x20 == 114 && run[p - 1] | 0x20 == 108 && rep.wmi.len() < 200 {
+            rep.wmi.extend(wmi_start(&String::from_utf16_lossy(run)));
+            break;
         }
     }
     for p in 0..run.len() - 3 {
@@ -503,6 +536,56 @@ pub fn handle_holders(target: u32) -> Result<(Vec<(u32, u32)>, usize), String> {
     Ok((access.into_iter().collect(), owners.values().filter(|o| o.is_none()).count()))
 }
 
+/// Files a program has open right now. A file that was deleted in the meantime shows up below "$Extend\\$Deleted".
+pub fn open_files(pid: u32) -> Result<Vec<String>, String> {
+    // Asking about some pipes never returns, so this happens on a thread that can be left behind.
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tx.send(open_files_now(pid)));
+    rx.recv_timeout(Duration::from_secs(15)).unwrap_or(Err("the list of open files did not answer".into()))
+}
+fn open_files_now(pid: u32) -> Result<Vec<String>, String> {
+    let owner = open_process(pid, PROCESS_DUP_HANDLE)?;
+    // A file of our own shows which number stands for "file" in the list.
+    let own = std::env::current_exe().and_then(std::fs::File::open).map_err(|e| e.to_string())?;
+    let own = std::os::windows::io::AsRawHandle::as_raw_handle(&own) as u64;
+    let buf = system_info(64).ok_or("The handle table could not be read.")?;
+    let b = as_bytes(&buf);
+    let count = u64_at(b, 0) as usize;
+    if 16 + count * 40 > b.len() {
+        return Err("Unexpected handle table size.".into());
+    }
+    let me = unsafe { GetCurrentProcessId() } as u64;
+    let entry = |i: usize| 16 + i * 40;
+    let kind = (0..count).find(|&i| u64_at(b, entry(i) + 8) == me && u64_at(b, entry(i) + 16) == own).map(|i| u16_at(b, entry(i) + 30)).ok_or("Could not determine the file object type.")?;
+    let mut out = HashSet::new();
+    for i in 0..count {
+        let e = entry(i);
+        // These rights are typical of pipes, where the question for a name can hang.
+        if u64_at(b, e + 8) != pid as u64 || u16_at(b, e + 30) != kind || [0x0012_019F, 0x001A_019F, 0x0012_0189].contains(&u32_at(b, e + 24)) {
+            continue;
+        }
+        unsafe {
+            let mut dup: HANDLE = null_mut();
+            if DuplicateHandle(owner.0, u64_at(b, e + 16) as *mut _, GetCurrentProcess(), &mut dup, 0, 0, DUPLICATE_SAME_ACCESS) == 0 {
+                continue;
+            }
+            let dup = Handle(dup);
+            if GetFileType(dup.0) != FILE_TYPE_DISK {
+                continue;
+            }
+            let mut n = vec![0u16; 2048];
+            let len = GetFinalPathNameByHandleW(dup.0, n.as_mut_ptr(), 2048, 0) as usize;
+            if len > 0 && len < 2048 {
+                let s = from_w(&n);
+                out.insert(s.strip_prefix("\\\\?\\").unwrap_or(&s).to_string());
+            }
+        }
+    }
+    let mut out: Vec<String> = out.into_iter().collect();
+    out.sort();
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- windows on screen
 pub struct Overlay {
     pub pid: u32,
@@ -599,11 +682,15 @@ pub fn read_prefetch(path: &std::path::Path) -> Result<Prefetch, String> {
 }
 
 // ---------------------------------------------------------------- change journal
+/// Endings browsers give a download until it is complete.
+pub const UNFINISHED: &[&str] = &[".crdownload", ".part", ".download", ".partial", ".opdownload"];
 #[derive(Clone, Copy, PartialEq)]
 pub enum Change {
     Deleted,
     Renamed,
     Replaced,
+    /// A browser finished a download and gave it its real name.
+    Downloaded,
 }
 pub struct UsnItem {
     pub change: Change,
@@ -825,6 +912,8 @@ fn read_usn_with(drive: &str, since: Ft, limit: Duration, piece: u64, unprivileg
                         if strong || (prev != name && recent && lost) {
                             change = Some(Change::Renamed);
                             was = prev;
+                        } else if recent && !is_dir && sigs::exts().contains(&ext_of(&name).as_str()) && UNFINISHED.contains(&ext_of(&prev).as_str()) {
+                            change = Some(Change::Downloaded);
                         }
                     }
                 }
@@ -885,6 +974,37 @@ fn read_usn_with(drive: &str, since: Ft, limit: Duration, piece: u64, unprivileg
 mod tests {
     use super::*;
     use crate::win;
+    #[test]
+    fn memory_text() {
+        let read = |t: &str| {
+            let mut r = PathReport::default();
+            run_of_text(&t.encode_utf16().collect::<Vec<_>>(), &mut r);
+            r
+        };
+        assert!(read("dwm.exe (2804) (0x5a6beac000 - 0x5a6beb0000)").edited.contains("dwm.exe (2804) (0x5a6beac000 - 0x5a6beb0000)"));
+        for t in ["Error (5) (0x5 - access denied)", "call(1) (0x10)", "notepad.exe (12) properties", "Memory (0x1000 - 0x2000) region"] {
+            assert!(read(t).edited.is_empty(), "{t}");
+        }
+        assert!(read("wmic process call create \"C:\\a\\b.exe\"").wmi.contains("wmic process call create \"C:\\a\\b.exe\""));
+        for t in ["wmic process call create <program>", "the process call create method", "will create a file"] {
+            assert!(read(t).wmi.is_empty(), "{t}");
+        }
+        assert!(read("!!picture.png!2026/01/02:03:04:05!1a2b!").dps.iter().any(|d| d.0 == "picture.png"));
+    }
+    /// Opens a file, deletes it, and finds it among the open files of this program.
+    #[test]
+    fn deleted_but_open() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let p = std::env::temp_dir().join("ss-rice-open-test.jar");
+        std::fs::write(&p, "x").unwrap();
+        let f = std::fs::OpenOptions::new().read(true).share_mode(7).open(&p).unwrap();
+        let me = std::process::id();
+        assert!(open_files(me).unwrap().iter().any(|x| x.ends_with("ss-rice-open-test.jar")));
+        std::fs::remove_file(&p).unwrap();
+        let after = open_files(me).unwrap();
+        drop(f);
+        assert!(after.iter().any(|x| x.contains("$Extend\\$Deleted\\")) && !after.iter().any(|x| x.ends_with("open-test.jar")), "{after:?}");
+    }
     #[test]
     #[ignore]
     fn other_drives() {

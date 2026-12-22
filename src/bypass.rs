@@ -1,6 +1,6 @@
 // Checks for tricks that hide a cheat from a screenshare: hidden data streams, DLLs that Windows itself is told to load,
 // blocked folders, and the lesser known places where Windows remembers folders, searches, commands and programs.
-use crate::checks::{cut, has, is_link, known_path, list, newest_first, quiet, walk, wipes, yes, Rows, EXPLORER};
+use crate::checks::{cut, has, is_link, known_path, list, newest_first, quiet, roundabout, walk, wipes, yes, Rows, EXPLORER};
 use crate::native::*;
 use crate::row;
 use crate::scan::*;
@@ -219,6 +219,8 @@ pub fn explorer(c: &Ctx, o: &mut Out) {
             let t = t.trim_end_matches("\\1").trim().to_string();
             if wipes(&t) {
                 o.add(Medium, CHECK, format!("A trace-wiping command was typed into the {src}"), cut(&t, 200), 0);
+            } else if roundabout(&t) {
+                o.add(Medium, CHECK, format!("A command that starts a program through WMI was typed into the {src}"), cut(&t, 200), 0);
             } else if let Some(h) = test_name(&t).filter(|h| !h.soft) {
                 // Somebody searching for a cheat may be a player, or whoever checked this PC before.
                 let l = if key == "WordWheelQuery" { Medium.max(h.level) } else { h.level };
