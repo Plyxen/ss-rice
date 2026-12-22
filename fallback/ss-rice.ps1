@@ -38,7 +38,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ToolVersion = '1.8'
+$ToolVersion = '1.9'
 
 # Windows PowerShell started from inside PowerShell 7 inherits that version's module folders and
 # then cannot load its own built-in modules: every signature check fails and signed programs get
@@ -171,6 +171,23 @@ function Resolve-Hit($Hit, [string]$Path) {
     return $result
 }
 
+# The report is made to be sent to somebody, so passwords and tokens in launch options and command
+# lines are taken out: "-netconpassword abc" becomes "-netconpassword (hidden)". Paths stay readable.
+$script:SecretWords = New-Object regex '(?i)password|passwd|token|secret|api[-_]?key|setsteamaccount'
+$script:SecretValue = New-Object regex (@'
+(?ix)
+(?<name>
+    (?<![^\s"';?&=,]) [-+/] [^\s"';?&=,]*? (?:password|passwd|token|secret|api[-_]?key|setsteamaccount) [\w-]* ["']? [\s=:]+
+  | (?:password|passwd|token|secret|api[-_]?key|setsteamaccount) [\w-]* ["']? \s* [=:] \s*
+  | ; \s* password \s+
+)
+(?: "(?![^"]*:\\)[^"]*"? | '(?![^']*:\\)[^']*'? | (?![-+(])(?!\S*:\\)[^\s&;"',]+ )
+'@)
+function Hide-Secrets([string]$Text) {
+    if (-not $script:SecretWords.IsMatch($Text)) { return $Text }
+    return $script:SecretValue.Replace($Text, '${name}(hidden)')
+}
+
 function Add-Finding {
     param(
         [ValidateSet('High', 'Medium', 'Info')][string]$Severity,
@@ -179,6 +196,7 @@ function Add-Finding {
         [string]$Detail = '',
         $When = $null
     )
+    $Detail = Hide-Secrets $Detail
     $key = "$Check|$Title|$Detail"
     if (-not $script:FindingKeys.Add($key)) { return }
     $script:Findings.Add([pscustomobject]@{
@@ -191,7 +209,15 @@ function Add-Finding {
 }
 
 function Add-Section([string]$Name, $Rows) {
-    $script:Sections[$Name] = @($Rows)
+    $list = @($Rows)
+    for ($i = 0; $i -lt $list.Count; $i++) {
+        if ($list[$i] -is [string]) { $list[$i] = Hide-Secrets $list[$i]; continue }
+        if ($null -eq $list[$i]) { continue }
+        foreach ($p in $list[$i].PSObject.Properties) {
+            if ($p.Value -is [string] -and $p.IsSettable -and $script:SecretWords.IsMatch($p.Value)) { $p.Value = Hide-Secrets $p.Value }
+        }
+    }
+    $script:Sections[$Name] = $list
 }
 
 function Add-Skip([string]$Check, [string]$Reason) {
@@ -259,7 +285,7 @@ $script:LogPath = ''
 function Write-Log([string]$Text) {
     if (-not $script:LogPath) { return }
     try {
-        [IO.File]::AppendAllText($script:LogPath, ((Get-Date).ToString('HH:mm:ss.fff') + '  ' + $Text + "`r`n"), [Text.Encoding]::UTF8)
+        [IO.File]::AppendAllText($script:LogPath, ((Get-Date).ToString('HH:mm:ss.fff') + '  ' + (Hide-Secrets $Text) + "`r`n"), [Text.Encoding]::UTF8)
     }
     catch { }
 }
