@@ -1,7 +1,7 @@
 // Shared scan state, the list of steps, and the scheduler that runs independent steps side by side.
 use crate::checks as c;
 use crate::extra as x;
-use crate::{browser, bypass, mc, more};
+use crate::{browser, bypass, mc, more, texts};
 use crate::sigs::{self, Game, Hit, Level};
 use crate::sign::{Cache, Sig};
 use crate::win::*;
@@ -154,6 +154,8 @@ pub struct Ctx {
     pub traces: Mutex<HashSet<String>>,
     pub bins: Mutex<Bins>,
     pub game_starts: Mutex<Vec<Ft>>,
+    /// Programs whose text was already judged.
+    pub read: Mutex<HashSet<String>>,
     /// Folders already looked at: part of a software project or not.
     pub projects: Mutex<HashMap<String, bool>>,
 }
@@ -219,6 +221,7 @@ impl Ctx {
             traces: Default::default(),
             bins: Default::default(),
             game_starts: Default::default(),
+            read: Default::default(),
             projects: Default::default(),
         }
     }
@@ -366,6 +369,9 @@ impl Ctx {
 
 /// One finding per item, or a single one per folder when more than three items share it.
 pub fn grouped(out: &mut Out, check: &str, items: Vec<Pending>, cap: usize, hint: &str) -> usize {
+    grouped_as(out, Level::Medium, check, items, cap, hint)
+}
+pub fn grouped_as(out: &mut Out, level: Level, check: &str, items: Vec<Pending>, cap: usize, hint: &str) -> usize {
     let mut order: Vec<Vec<Pending>> = vec![];
     let mut place: std::collections::HashMap<String, usize> = Default::default();
     for it in items {
@@ -382,7 +388,7 @@ pub fn grouped(out: &mut Out, check: &str, items: Vec<Pending>, cap: usize, hint
             for it in g {
                 if n < cap {
                     let dot = if swap.is_empty() { "" } else { "." };
-                    out.add(Level::Medium, check, it.title, format!("{}{dot}{swap}", it.detail), it.when);
+                    out.add(level, check, it.title, format!("{}{dot}{swap}", it.detail), it.when);
                 }
                 n += 1;
             }
@@ -397,7 +403,7 @@ pub fn grouped(out: &mut Out, check: &str, items: Vec<Pending>, cap: usize, hint
             }
             let more = if names.len() > 4 { format!(" and {} more", names.len() - 4) } else { String::new() };
             let last = g.iter().map(|x| x.when).max().unwrap_or(0);
-            out.add(Level::Medium, check, format!("{}: {} in one folder", g[0].title, g.len()),
+            out.add(level, check, format!("{}: {} in one folder", g[0].title, g.len()),
                 format!("{}: {}{more}.{swap} {hint} All of them are in the report section.", g[0].folder, names[..names.len().min(4)].join(", ")), last);
         }
         n += 1;
@@ -474,6 +480,7 @@ const STEPS: &[Step] = &[
     step("File dialogs and taskbar records", false, 0.3, &[], x::dialogs),
     only(Game::Cs, step("Crash reports", false, 0.5, &[], x::crashes)),
     step("Program contents", false, 1.5, &["Prefetch", "PCA launch records", "Running processes"], c::contents),
+    step("Cheat text in files", false, 3.0, &["Program contents", "File and folder names"], texts::files),
     step("Recycle Bin", false, 0.3, HISTORY, c::recycle_bin),
     step("USN journal", true, 5.0, HISTORY, c::usn),
     step("Recycle Bin (last emptied)", false, 0.1, &["Recycle Bin", "USN journal"], c::bin_emptied),
@@ -650,12 +657,65 @@ pub fn run(o: &Options, progress: &Mutex<Progress>, log: &(dyn Fn(&str) + Sync))
         all.skips.extend(out.skips);
         timings.push(Timing { name: list[i].name, secs, result });
     }
+    one_per_package(&mut all.findings);
     Scan { ctx, out: all, timings, secs: begun.elapsed().as_secs_f64(), failed }
+}
+
+/// The Store app a text speaks of: "Maker.App_1.0_x64__abcdefghjkmnp" and "Maker.App_abcdefghjkmnp!App" are the same one.
+fn package(text: &str) -> Option<String> {
+    text.split(['\\', '/', '!', ' ', ';', ',']).find_map(|p| {
+        let ((name, _), (_, id)) = (p.split_once('_')?, p.rsplit_once('_')?);
+        let maker = id.len() == 13 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+        (maker && name.contains('.')).then(|| format!("{name}_{id}").to_lowercase())
+    })
+}
+/// A Store app has several folders and shows up in many records. Its Medium findings become one, the one with the newest time.
+fn one_per_package(all: &mut Vec<Finding>) {
+    let mut groups: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, f) in all.iter().enumerate().filter(|f| f.1.level == Level::Medium) {
+        if let Some(p) = package(&f.detail) {
+            groups.entry(p).or_default().push(i);
+        }
+    }
+    let mut drop = HashSet::new();
+    for g in groups.into_values().filter(|g| g.len() > 1) {
+        let keep = *g.iter().rev().max_by_key(|i| all[**i].when).unwrap();
+        let mut places: Vec<(String, usize)> = vec![];
+        for i in g.into_iter().filter(|i| *i != keep) {
+            match places.iter_mut().find(|p| p.0 == all[i].check) {
+                Some(p) => p.1 += 1,
+                None => places.push((all[i].check.clone(), 1)),
+            }
+            drop.insert(i);
+        }
+        let text: Vec<String> = places.into_iter().map(|(c, n)| if n > 1 { format!("{c} ({n})") } else { c }).collect();
+        all[keep].detail += &format!(". The same app also shows up in: {}.", text.join(", "));
+    }
+    let mut i = 0;
+    all.retain(|_| {
+        i += 1;
+        !drop.contains(&(i - 1))
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn store_apps() {
+        let mut o = Out::default();
+        let app = "C:\\Program Files\\WindowsApps\\22GT.AutoClicker_1.0.10.0_x64__ye8x07ts55vhy";
+        o.add(Level::Medium, "Names", "a", app, 5);
+        o.add(Level::Medium, "Names", "a", "C:\\ProgramData\\Packages\\22GT.AutoClicker_ye8x07ts55vhy", 5);
+        o.add(Level::Medium, "Launches", "b", format!("{app}\\GT Auto Clicker.exe"), 9);
+        o.add(Level::Medium, "Taskbar", "c", "22GT.AutoClicker_ye8x07ts55vhy!App", 0);
+        o.add(Level::Medium, "Names", "a", "C:\\my_files\\loader_v2.exe", 5);
+        o.add(Level::High, "Names", "a", app, 5);
+        one_per_package(&mut o.findings);
+        assert_eq!(o.findings.len(), 3);
+        assert!(o.findings[0].check == "Launches" && o.findings[0].detail.ends_with("also shows up in: Names (2), Taskbar."), "{}", o.findings[0].detail);
+    }
 
     #[test]
     fn secrets() {

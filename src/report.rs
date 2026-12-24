@@ -74,7 +74,7 @@ pub const KINDS: &[(&str, &str)] = &[
 pub const CATEGORIES: &[&str] = &["Cheat traces", "Programs run", "Files", "Accounts", "Windows"];
 pub fn category(section: &str) -> usize {
     let any = |v: &[&str]| v.iter().any(|x| section.starts_with(x));
-    if any(&["ExLoader", "Cheat folders", "Folders in the game", "Game mem", "Game mod", "Processes holding", "Overlay windows", "File and folder name", "Files inside", "Program contents", "Programs that rename", "Input macros", "Memory of unsigned", "Crash reports: files", "Cheat hardware", "Minecraft process", "Minecraft memory", "Minecraft mods", "Hidden data streams", "Injection settings", "Browser history: visits", "Browser history: downloads", "Minecraft texture"]) {
+    if any(&["ExLoader", "Cheat folders", "Folders in the game", "Game mem", "Game mod", "Processes holding", "Overlay windows", "File and folder name", "Files inside", "Program contents", "Cheat text in files", "Programs that rename", "Input macros", "Memory of unsigned", "Crash reports: files", "Cheat hardware", "Minecraft process", "Minecraft memory", "Minecraft mods", "Hidden data streams", "Injection settings", "Browser history: visits", "Browser history: downloads", "Minecraft texture"]) {
         0
     } else if any(&["Running programs", "Prefetch", "BAM", "UserAssist", "Program name caches", "Process memory", "Registry traces", "Other execution", "PCA", "Shimcache", "Startup programs", "File dialogs", "Taskbar", "Crash reports: other", "Windows activity", "Folders, searches", "Script and task", "Minecraft logs", "Amcache: programs", "SRUM", "AMD driver", "Firewall questions"]) {
         1

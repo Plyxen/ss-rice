@@ -117,7 +117,7 @@ pub const HARMLESS: &[&str] = &[
     "anticheat", "anti-cheat", "anti cheat", "anti_cheat", "cheat sheet", "cheatsheet", "cheat-sheet", "cheat_sheet", "cheat code", "cheats on",
     "cheatson", "esp32", "esp-32", "esp_32", "esp8266", "esp-idf", "esp_idf", "esp-prog", "life hack", "lifehack", "growth hack", "hack-regular", "hack-bold",
     "hack-italic", "hack-v", "hack nerd", "hack font", "hack week", "hack the box", "dependency injector", "dependency-injector",
-    "dependencyinjector", "midnight commander", "midnight club", "plague inc", "mortal kombat",
+    "dependencyinjector", "simpleinjector.dll", "simpleinjector.integration", "simpleinjector.packaging", "midnight commander", "midnight club", "plague inc", "mortal kombat",
 ];
 /// Memory editors and process tools. Not made for this game, but used on it, so they are shown as Info.
 pub const TOOLS: &[&str] = &["cheat engine", "cheatengine", "cheat_engine", "cheat-engine", "processhacker", "process hacker"];
@@ -482,6 +482,9 @@ mod tests {
             ("csgocheat.dll", "Medium:cheat"),
             ("docs2 loader.zip", "-"),
             ("Terms of Service Bypass.rar", "Info:bypass"),
+            ("SimpleInjector.Integration.AspNetCore.dll", "-"),
+            ("SimpleInjector.dll", "-"),
+            ("SimpleInjector.exe", "Medium:injector"),
             ("free aimbot.zip", "Medium:aimbot"),
             ("familyhook2025.dll", "High:familyhook"),
             ("Чит EXTERNAL.rar", "Medium:чит"),

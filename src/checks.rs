@@ -3,6 +3,7 @@ use crate::native::*;
 use crate::scan::*;
 use crate::sigs::{self, ext_of, from_archive, invisible, leaf, parent, test_name, Hit, Level::*};
 use crate::sign::Sig;
+use crate::texts::{first, judge_file, Reader};
 use crate::win::*;
 use crate::exl;
 use std::collections::{BTreeMap, HashSet, VecDeque};
@@ -181,6 +182,7 @@ pub fn game_process(c: &Ctx, o: &mut Out) {
     if games.is_empty() {
         o.add(Info, CHECK, "CS is not running", "Start the game and scan again to check what is loaded into it. Looked for: csgo.exe, cs2.exe.", 0);
     }
+    let reader = Reader::new();
     let shell = c.procs.iter().filter(|p| p.name.eq_ignore_ascii_case("explorer.exe") && p.started > 0).map(|p| p.started).min().unwrap_or(0);
     let mut rows = vec![];
     for g in games {
@@ -220,7 +222,17 @@ pub fn game_process(c: &Ctx, o: &mut Out) {
             if !inside || !s.ok() {
                 rows.push(row![g.name, m, s.status, s.signer, yes(inside)]);
             }
+            // What an unsigned module says in the game's memory, where a packed one is unpacked, and else in its file.
+            let text = if s.known() { None } else {
+                let mut b = module_image(g.pid, m, 60 << 20);
+                b.make_ascii_lowercase();
+                reader.read(&b).judge().filter(|x| x.0 == High).or_else(|| judge_file(&reader, m))
+            };
             match test_name(m) {
+                _ if text.as_ref().is_some_and(|t| t.0 == High) => {
+                    let gone = gone_text(c.gone(m));
+                    o.add(High, "Game modules", format!("A cheat is loaded in {}", g.name), format!("{m}{gone} (signature: {}) {}.", s.status, text.map_or(String::new(), |t| t.1)), 0)
+                }
                 Some(h) if h.level == High => o.add(High, "Game modules", matches("Module name", &h), &m[..], 0),
                 _ if !s.known() => {
                     let place = if inside { " It sits inside the game or Steam folder, where every original file is signed." } else { "" };
@@ -1651,10 +1663,7 @@ pub fn contents(c: &Ctx, o: &mut Out) {
         o.skip(CHECK, "No program outside Windows and Program Files is on record as run in the scan window, so there was nothing to read.");
     }
     let own = std::env::current_exe().ok().and_then(|p| fs::read(p).ok()).unwrap_or_default();
-    let [g1, g2, g3, g4] = sigs::groups();
-    let groups = [g1, g2, g3, g4, sigs::MEMORY_API];
-    let words: Vec<&str> = groups.concat();
-    let finder = Words::new(&words);
+    let reader = Reader::new();
     let end = Instant::now() + Duration::from_secs(40);
     let (mut rows, mut scanned, mut big) = (vec![], 0, 0);
     let all = list.len();
@@ -1694,20 +1703,15 @@ pub fn contents(c: &Ctx, o: &mut Out) {
                 o.add(h.level, CHECK, matches("The maker's own name inside a program that ran", h), format!("{path}: {what} \"{text}\". The file name was changed or says nothing about it."), when);
             }
         }
-        let mut found = vec![false; words.len()];
-        finder.scan(&b, &mut found);
-        let mut at = 0;
-        let f: Vec<Vec<&str>> = groups.iter().map(|g| {
-            let v = (at..at + g.len()).filter(|i| found[*i]).map(|i| words[i]).collect();
-            at += g.len();
-            v
-        }).collect();
-        let first = |v: &Vec<&str>, n: usize| v.iter().take(n).copied().collect::<Vec<_>>().join(", ");
-        let (off, inter, feat, targ, mem) = (&f[0], &f[1], &f[2], &f[3], &f[4]);
+        let t = reader.read(&b);
+        c.read.lock().unwrap().insert(path.to_lowercase());
+        let (off, inter, feat, targ, mem) = (&t.off, &t.inter, &t.feat, &t.targ, &t.mem);
         let (level, why) = if off.len() >= 2 {
             (Some(High), format!("holds CS memory offset names ({})", first(off, 5)))
         } else if inter.len() >= 3 && !feat.is_empty() {
             (Some(High), format!("asks the game engine for its internal interfaces ({}) and names cheat features ({})", first(inter, 4), first(feat, 5)))
+        } else if let Some(why) = t.injects() {
+            (Some(High), why)
         } else if !targ.is_empty() && feat.len() >= 3 {
             (Some(High), format!("names the game ({}) and cheat features ({})", first(targ, 9), first(feat, 6)))
         } else if feat.len() >= 3 {
@@ -2699,6 +2703,8 @@ pub fn macros(c: &Ctx, o: &mut Out) {
     if razer > 0 {
         o.add(Info, CHECK, format!("{razer} Razer Synapse macro file(s) are stored on this PC"), "They are listed in the report section.", 0);
     }
+    let running: Vec<(String, &Proc)> = c.procs.iter().filter(|p| p.name.to_lowercase().starts_with("autohotkey") || p.name.to_lowercase().starts_with("autoit3"))
+        .map(|p| (script_of(&command_line(p.pid)), p)).collect();
     let mut q: VecDeque<(PathBuf, u32)> = [&c.desktop, &c.downloads, &c.documents].into_iter().filter(|d| !d.is_empty()).map(|d| (d.into(), 3)).collect();
     while let Some((d, left)) = q.pop_front() {
         for (name, p, m) in list(&d) {
@@ -2712,34 +2718,60 @@ pub fn macros(c: &Ctx, o: &mut Out) {
             if !(auto_it || ext_of(&name) == ".ahk") || m.len() > 1 << 20 {
                 continue;
             }
-            let t = read_text(&p).to_lowercase();
-            let any = |v: &[&'static str]| v.iter().find(|w| t.contains(**w)).copied();
-            let moves = any(&["mouse_event", "mousemove", "mouseclick", "click"]).is_some();
-            let flat = t.replace([' ', '"'], "");
-            let held = ["getkeystate(lbutton", "getkeystate(rbutton", "lbutton::", "rbutton::", "_ispressed(01", "_ispressed(02"].iter().any(|w| flat.contains(w));
-            let word = any(&["trigger bot", "triggerbot", "aimbot", "aim bot", "aim assist", "aimassist", "aimlock", "autofire", "auto fire", "rapidfire", "rapid fire", "pixelsearch", "pixelgetcolor"]).or_else(|| any(match c.game {
-                sigs::Game::Cs => &["recoil", "bhop", "bunny", "csgo", "cs2", "counter-strike", "counter strike", "autoshoot", "autostrafe"],
-                sigs::Game::Minecraft => &["minecraft", "javaw", "autoclick", "auto click", "jitter", "butterfly", "crystal"],
-            }));
-            let mut note = word.map_or(String::new(), |w| format!("mentions '{w}'"));
-            if moves && held {
-                note += if note.is_empty() { "" } else { "; " };
-                note += "moves or clicks the mouse while a mouse button is held";
-            }
+            let note = macro_note(c.game, &name, &read_text(&p).to_lowercase());
             let shown = p.to_string_lossy();
             let tool = if auto_it { "AutoIt" } else { "AutoHotkey" };
-            if !note.is_empty() {
+            // One that runs now gets its own finding below.
+            if !note.is_empty() && !running.iter().any(|r| r.0.eq_ignore_ascii_case(&shown)) {
                 o.add(Medium, CHECK, format!("An {tool} script looks like a game macro"), format!("{shown} ({note})"), m.last_write_time());
             }
             rows.push(row![format!("{tool} script"), shown, fmt(m.last_write_time()), note]);
         }
     }
-    for p in c.procs.iter().filter(|p| p.name.to_lowercase().starts_with("autohotkey")) {
+    for (script, p) in &running {
         let cmd = command_line(p.pid);
-        o.add(Info, CHECK, "AutoHotkey is running", &cmd[..], p.started);
-        rows.push(row!["AutoHotkey process", cmd, fmt(p.started), "running now"]);
+        let note = macro_note(c.game, leaf(script), &read_text(script).to_lowercase());
+        if note.is_empty() {
+            o.add(Info, CHECK, "AutoHotkey or AutoIt is running", &cmd[..], p.started);
+        } else {
+            o.add(Medium, CHECK, "A script that looks like a game macro is running", format!("{script} ({note})"), p.started);
+        }
+        rows.push(row!["Script process", cmd, fmt(p.started), ["running now", &note].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("; ")]);
     }
     o.section("Input macros", &["Source", "Item", "Changed", "Note"], rows);
+}
+/// The script in the command line of AutoHotkey or AutoIt.
+fn script_of(cmd: &str) -> String {
+    let low = cmd.to_ascii_lowercase();
+    let Some(end) = [".ahk", ".au3"].iter().filter_map(|e| low.rfind(e)).max().map(|i| i + 4) else { return String::new() };
+    // Up to the opening quote, or without quotes from the last drive letter on.
+    let from = if cmd[end..].starts_with('"') { cmd[..end].rfind('"').map(|i| i + 1) } else { cmd[..end].rfind(":\\").and_then(|i| i.checked_sub(1)) };
+    from.and_then(|i| cmd.get(i..end)).unwrap_or("").to_string()
+}
+/// Why a script looks like a game macro: by its name and by what it does. Empty when it does not. The text must be lower case.
+fn macro_note(g: sigs::Game, name: &str, t: &str) -> String {
+    let name = name.to_lowercase();
+    let list = |v: &[&'static str], t: &str| v.iter().find(|w| t.contains(**w)).copied();
+    let any = |v: &[&'static str]| list(v, t);
+    let moves = any(&["mouse_event", "mousemove", "mouseclick", "click"]).is_some();
+    let flat = t.replace([' ', '"'], "");
+    let held = ["getkeystate(lbutton", "getkeystate(rbutton", "lbutton::", "rbutton::", "_ispressed(01", "_ispressed(02"].iter().any(|w| flat.contains(w));
+    const BOTH: &[&str] = &["trigger bot", "triggerbot", "aimbot", "aim bot", "aim assist", "aimassist", "aimlock", "autofire", "auto fire", "rapidfire", "rapid fire", "pixelsearch", "pixelgetcolor"];
+    let own: &[&str] = match g {
+        sigs::Game::Cs => &["recoil", "bhop", "bunny", "csgo", "cs2", "counter-strike", "counter strike", "autoshoot", "autostrafe"],
+        sigs::Game::Minecraft => &["minecraft", "javaw", "autoclick", "auto click", "jitter", "butterfly", "crystal"],
+    };
+    let mut notes = vec![];
+    if let Some(w) = list(BOTH, &name).or_else(|| list(own, &name)) {
+        notes.push(format!("its name holds '{w}'"));
+    }
+    if let Some(w) = any(BOTH).or_else(|| any(own)) {
+        notes.push(format!("mentions '{w}'"));
+    }
+    if moves && held {
+        notes.push("moves or clicks the mouse while a mouse button is held".into());
+    }
+    notes.join("; ")
 }
 
 pub fn event_logs(c: &Ctx, o: &mut Out) {
@@ -2957,6 +2989,17 @@ mod tests {
         assert_eq!(command_target("\"C:\\a b\\c.exe\" -x"), "C:\\a b\\c.exe");
         assert_eq!(command_target("C:\\a b\\c.exe --run x.exe"), "C:\\a b\\c.exe");
         assert_eq!(command_target("rundll32 x"), "rundll32");
+    }
+    #[test]
+    fn macro_scripts() {
+        use sigs::Game::*;
+        assert_eq!(script_of("\"C:\\Program Files\\AutoHotkey\\AutoHotkeyU64.exe\" \"C:\\a b\\bhop.ahk\""), "C:\\a b\\bhop.ahk");
+        assert_eq!(script_of("C:\\x\\AutoHotkey.exe /restart C:\\a b\\x.ahk 5"), "C:\\a b\\x.ahk");
+        assert_eq!(script_of("AutoHotkey.exe"), "");
+        // A script without a telling word inside, known by its name. Not in a Minecraft scan.
+        let jump = "~*space::\nwhile getkeystate(\"space\", \"p\") {\nsend {space}\n}";
+        assert!(macro_note(Cs, "BHop.ahk", jump).contains("bhop") && macro_note(Minecraft, "bhop.ahk", jump).is_empty());
+        assert!(macro_note(Cs, "volume.ahk", "f1::send {volume_up}").is_empty());
     }
     #[test]
     fn wipe_commands() {

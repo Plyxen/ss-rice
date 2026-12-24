@@ -5,8 +5,10 @@ use crate::native::*;
 use crate::row;
 use crate::scan::*;
 use crate::sigs::{self, ext_of, leaf, test_name, Level::*};
+use crate::texts::{judge_file, Reader};
 use crate::win::*;
 use std::collections::{BTreeMap, HashSet};
+use std::os::windows::fs::MetadataExt;
 use std::time::Duration;
 
 /// Packed cheats hide their text on disk but need it in memory, whatever the program is called.
@@ -215,11 +217,17 @@ pub fn crashes(c: &Ctx, o: &mut Out) {
         }
     }
     let mut list_ = vec![];
+    let reader = Reader::new();
+    let text = |p: &str| judge_file(&reader, p);
     for (_, (p, n, when)) in mods {
         let (gone, s) = (c.gone(&p), c.sig(&p));
         let state = if gone { "gone".to_string() } else if s.known() { format!("signed: {}", s.signer) } else { format!("signature: {}", s.status) };
         match test_name(&p) {
             Some(h) if h.level == High => o.add(High, CHECK, matches("File loaded in the game when it crashed", &h), format!("{p} ({state})"), when),
+            _ if !gone && !s.known() && text(&p).is_some_and(|t| t.0 == High) => {
+                let since = if std::fs::metadata(&p).is_ok_and(|m| m.last_write_time() > when) { " The file was changed after that." } else { "" };
+                o.add(High, CHECK, "The game had a cheat loaded when it crashed", format!("{p} ({state}), in {n} report(s). It {}.{since}", text(&p).map_or(String::new(), |t| t.1)), when)
+            }
             // Overlays and drivers that were updated or removed also show up as gone, so only odd places count.
             _ if !s.known() && c.loose(&p) && !c.ordinary(&p) => o.add(Medium, CHECK, "The game had a file from a user folder loaded when it crashed", format!("{p} ({state}), in {n} report(s)"), when),
             _ => {}

@@ -34,6 +34,7 @@ The report holds personal data: account names, file names, programs used and whe
 - Which programs were started, and when. This includes records that go back weeks: Amcache, the record of app and network use (SRUM), and the list the AMD graphics driver keeps
 - Deleted, renamed and changed files
 - File and folder names, names of deleted files that a folder still holds, and the Recycle Bin
+- Programs, DLLs and scripts in the user's folders, searched on the PC for cheat text, so a renamed cheat or injector still shows. Only matches go into the report
 - Archives opened in WinRAR and 7-Zip, and programs the firewall asked about
 - Opened folders, Explorer searches and typed commands
 - Drivers, startup programs and Windows logs

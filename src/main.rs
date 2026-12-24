@@ -15,6 +15,7 @@ mod scan;
 mod sign;
 mod sigs;
 mod sqlite;
+mod texts;
 mod theme;
 mod ui;
 mod win;
@@ -24,7 +25,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-pub const VERSION: &str = "3.2.1";
+pub const VERSION: &str = "3.3";
 
 /// The report folder: next to the app, or the desktop when that cannot be written to.
 fn default_dir() -> PathBuf {

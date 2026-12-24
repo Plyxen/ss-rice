@@ -457,7 +457,7 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 const READS: &[&str] = &[
-    "Running programs, and the memory of the game", "Which programs were started, and when", "Deleted, renamed and changed files", "File and folder names, and the Recycle Bin",
+    "Running programs, and the memory of the game", "Which programs were started, and when", "Deleted, renamed and changed files", "File and folder names, programs and scripts in folders, and the Recycle Bin",
     "Opened folders, Explorer searches and typed commands", "Drivers, startup programs and Windows logs",
     "Websites looked up or visited: only cheat sites and cheat downloads are shown",
 ];

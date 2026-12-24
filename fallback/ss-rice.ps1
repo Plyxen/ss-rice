@@ -38,7 +38,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ToolVersion = '1.9'
+$ToolVersion = '1.10'
 
 # Windows PowerShell started from inside PowerShell 7 inherits that version's module folders and
 # then cannot load its own built-in modules: every signature check fails and signed programs get
@@ -120,8 +120,8 @@ function Join-Alternatives([string[]]$Words) {
     (($Words | ForEach-Object { [regex]::Escape($_) }) -join '|')
 }
 $script:ReStrong = New-Object regex ('(' + (Join-Alternatives $Sig.Strong) + ')'), 'IgnoreCase'
-# "anticheat" / "anti-cheat" names are not matched by the generic words.
-$script:ReWeak = New-Object regex ('(?<![a-z])(' + (Join-Alternatives $Sig.WeakBounded) + ')(?![a-z])|(?<!anti[ _-]?)(' +
+# "anticheat" / "anti-cheat" names are not matched by the generic words, nor are the DLLs of the SimpleInjector library.
+$script:ReWeak = New-Object regex ('(?<![a-z])(' + (Join-Alternatives $Sig.WeakBounded) + ')(?![a-z])|(?<!anti[ _-]?)(?<!simple(?=injector\.(?:dll|integration|packaging)))(' +
     (Join-Alternatives $Sig.WeakAnywhere) + ')|^(' + (Join-Alternatives $Sig.WeakPrefix) + ')(?![a-z])|' + $Sig.WeakRussian), 'IgnoreCase'
 $script:ReIgnore = New-Object regex ('(' + (Join-Alternatives $Sig.Ignore) + ')'), 'IgnoreCase'
 $script:ReDomain = New-Object regex ('(' + (Join-Alternatives ($Sig.Strong + $Sig.Domains)) + ')'), 'IgnoreCase'

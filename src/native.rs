@@ -104,6 +104,23 @@ pub fn modules(pid: u32) -> Result<Vec<String>, String> {
     }
     Ok(out)
 }
+/// The bytes of one module as they are in memory now, at most `most` of them; parts that cannot be read are left out.
+pub fn module_image(pid: u32, path: &str, most: usize) -> Vec<u8> {
+    let Ok(h) = open_process(pid, VM_ACCESS) else { return vec![] };
+    let named = |m: usize| {
+        let mut b = [0u16; 1024];
+        unsafe { K32GetModuleFileNameExW(h.0, m as *mut _, b.as_mut_ptr(), 1024) > 0 && from_w(&b).eq_ignore_ascii_case(path) }
+    };
+    let Some(base) = module_bases(&h).into_iter().find(|m| named(*m)) else { return vec![] };
+    let mut out = vec![];
+    for r in regions(&h).filter(|r| r.AllocationBase as usize == base && r.State == MEM_COMMIT && readable(r.Protect)) {
+        let (at, size) = (out.len(), r.RegionSize.min(most - out.len()));
+        out.resize(at + size, 0);
+        let n = read_mem(&h, r.BaseAddress as usize, &mut out[at..]);
+        out.truncate(at + n);
+    }
+    out
+}
 fn module_bases(h: &Handle) -> Vec<usize> {
     let mut mods = vec![0usize; 4096];
     let mut need = 0u32;
