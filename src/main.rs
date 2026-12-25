@@ -25,7 +25,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-pub const VERSION: &str = "3.3";
+pub const VERSION: &str = "3.4";
 
 /// The report folder: next to the app, or the desktop when that cannot be written to.
 fn default_dir() -> PathBuf {

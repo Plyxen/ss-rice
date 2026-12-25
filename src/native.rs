@@ -19,10 +19,12 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 const VM_ACCESS: u32 = PROCESS_QUERY_INFORMATION | PROCESS_VM_READ;
 
 // ---------------------------------------------------------------- word search
-/// Finds many words at once, as plain text and as two-byte text. The buffer must be lower case.
+/// Finds many words at once, as plain text and as two-byte text. The buffer must be lower case, a word two letters or more.
 pub struct Words {
     pats: Vec<Vec<u8>>,
-    first: Vec<Vec<usize>>,
+    /// For every pair of bytes a word can start with, its place in `lists`; 0 for all others.
+    start: Vec<u16>,
+    lists: Vec<Vec<usize>>,
     pub count: usize,
 }
 impl Words {
@@ -33,15 +35,24 @@ impl Words {
             pats.push(low.as_bytes().to_vec());
             pats.push(low.encode_utf16().flat_map(|c| c.to_le_bytes()).collect());
         }
-        let mut first = vec![vec![]; 256];
+        let (mut start, mut lists) = (vec![0u16; 1 << 16], vec![vec![]]);
         for (i, p) in pats.iter().enumerate() {
-            first[p[0] as usize].push(i);
+            let at = &mut start[p[0] as usize | (p[1] as usize) << 8];
+            if *at == 0 {
+                *at = lists.len() as u16;
+                lists.push(vec![]);
+            }
+            lists[*at as usize].push(i);
         }
-        Words { pats, first, count: words.len() }
+        Words { pats, start, lists, count: words.len() }
     }
     pub fn scan(&self, buf: &[u8], found: &mut [bool]) {
-        for (i, c) in buf.iter().enumerate() {
-            for &k in &self.first[*c as usize] {
+        for (i, two) in buf.windows(2).enumerate() {
+            let at = self.start[two[0] as usize | (two[1] as usize) << 8];
+            if at == 0 {
+                continue;
+            }
+            for &k in &self.lists[at as usize] {
                 if !found[k / 2] && buf[i..].starts_with(&self.pats[k]) {
                     found[k / 2] = true;
                 }

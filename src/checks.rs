@@ -642,7 +642,7 @@ pub fn cheat_folders(c: &Ctx, o: &mut Out) {
         if !Path::new(&path).is_dir() {
             continue;
         }
-        let sure = d.needs.is_empty() || d.needs.iter().any(|x| !x.contains('\0') && Path::new(&path).join(x).is_dir());
+        let sure = d.needs.is_empty() || d.needs.iter().any(|x| !x.contains('\0') && Path::new(&path).join(x).exists());
         let why = if sure { "" } else { " The folder name alone is not proof: something harmless could use it too." };
         report(o, &mut rows, if sure { High } else { Medium }, d.cheat, d.game, &path, why);
     }
@@ -1588,6 +1588,11 @@ pub fn registry_traces(c: &Ctx, o: &mut Out) {
             names.push(row![src, n]);
         }
     }
+    // The free CS2 cheat Catalyst keeps its settings here. The word is common, so this alone is no proof.
+    if c.game == sigs::Game::Cs && Key::open(HKCU, "Software\\catalyst\\configs").is_some() {
+        o.add(Info, CHECK, "Settings like those of the cheat Catalyst (CS2)", "HKCU\\Software\\catalyst\\configs. Another program may use that name.", 0);
+        names.push(row!["Settings", "HKCU\\Software\\catalyst\\configs"]);
+    }
     o.section("Registry traces: program names", &["Source", "Name"], names);
 }
 
@@ -1706,12 +1711,16 @@ pub fn contents(c: &Ctx, o: &mut Out) {
         let t = reader.read(&b);
         c.read.lock().unwrap().insert(path.to_lowercase());
         let (off, inter, feat, targ, mem) = (&t.off, &t.inter, &t.feat, &t.targ, &t.mem);
-        let (level, why) = if off.len() >= 2 {
-            (Some(High), format!("holds CS memory offset names ({})", first(off, 5)))
+        let (level, why) = if let Some(why) = t.offsets().filter(|_| !t.lists_cheats()) {
+            (Some(High), why)
         } else if inter.len() >= 3 && !feat.is_empty() {
             (Some(High), format!("asks the game engine for its internal interfaces ({}) and names cheat features ({})", first(inter, 4), first(feat, 5)))
         } else if let Some(why) = t.injects() {
             (Some(High), why)
+        } else if let Some(why) = t.reads_game() {
+            (Some(High), why)
+        } else if t.lists_cheats() && feat.len() >= 3 {
+            (Some(Medium), format!("names cheat features ({}) and many cheats ({}); a scanner like this one does that too", first(feat, 6), first(&t.names, 6)))
         } else if !targ.is_empty() && feat.len() >= 3 {
             (Some(High), format!("names the game ({}) and cheat features ({})", first(targ, 9), first(feat, 6)))
         } else if feat.len() >= 3 {
@@ -2179,7 +2188,7 @@ pub fn downloads(c: &Ctx, o: &mut Out) {
                 if let Some(w) = &cheat {
                     o.add(High, "Download origin", format!("File was downloaded from a site matching '{w}'"), format!("{full} (from {from})"), made);
                 } else if forum.is_some() {
-                    o.add(Medium, "Download origin", "File was downloaded from a cheat forum", format!("{full} (from {from})"), made);
+                    o.add(Medium, "Download origin", "File was downloaded from a cheat forum or shop", format!("{full} (from {from})"), made);
                 }
                 if cheat.is_some() || forum.is_some() || made >= c.since {
                     origin.push(row![fmt(made), full, from]);
@@ -2973,7 +2982,7 @@ pub fn dns(_c: &Ctx, o: &mut Out) {
             o.add(Medium, "DNS cache", format!("This PC recently looked up a domain matching '{w}'"), &n[..], 0);
             rows.push(row![n, w]);
         } else if let Some(w) = sigs::domain_info(&n) {
-            o.add(Info, "DNS cache", "This PC recently looked up a cheat forum domain", &n[..], 0);
+            o.add(Info, "DNS cache", "This PC recently looked up a cheat forum or shop", &n[..], 0);
             rows.push(row![n, w]);
         }
     }

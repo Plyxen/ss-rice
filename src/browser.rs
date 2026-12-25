@@ -158,11 +158,11 @@ pub fn check(c: &Ctx, o: &mut Out) {
         for (h, s) in found {
             let times = format!("{h}: {} visit(s) in {name}, the last one {}", s.visits, fmt(s.last));
             if s.forum {
-                o.add(Info, CHECK, "A cheat forum was visited", format!("{times}. Reading there is no proof of cheating."), s.last);
+                o.add(Info, CHECK, "A cheat forum or a shop with cheats for many games was visited", format!("{times}. That is no proof of cheating."), s.last);
             } else {
                 o.add(Medium, CHECK, format!("The website of a cheat was visited, matching '{}'", s.word), format!("{times}. A visit alone does not show that the cheat was used."), s.last);
             }
-            sites.push(row![fmt(s.last), h, s.visits, name, if s.forum { "forum" } else { "cheat site" }]);
+            sites.push(row![fmt(s.last), h, s.visits, name, if s.forum { "forum or shop" } else { "cheat site" }]);
         }
         let mut same: BTreeMap<(Level, String), Vec<(Ft, String)>> = BTreeMap::new();
         for d in f.loads {
@@ -173,7 +173,7 @@ pub fn check(c: &Ctx, o: &mut Out) {
                 (Some(w), _) => (if has(sigs::exts(), &ext_of(&d.file)) { High } else { Medium }, format!("A file was downloaded from a cheat site matching '{w}'")),
                 (_, Some(h)) if h.level == High => (High, matches("Name of a downloaded file", h)),
                 (_, Some(h)) if !h.soft => (Medium, matches("Name of a downloaded file", h)),
-                _ if forum => (Medium, "A file was downloaded from a cheat forum".into()),
+                _ if forum => (Medium, "A file was downloaded from a cheat forum or shop".into()),
                 _ => (Info, "A downloaded file has a word in its name that is mostly harmless".into()),
             };
             same.entry((level, title)).or_default().push((d.when, format!("{} (from {}, with {name}){}", d.file, d.from, gone_text(gone))));

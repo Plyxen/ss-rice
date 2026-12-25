@@ -16,7 +16,10 @@ use std::time::{Duration, Instant};
 
 /// Text that puts other words in their place: reasons the game offers for reporting a player ("aimbot", "wallhack" and
 /// these), and HLAE, a tool for making movies that hooks into the game openly.
-const CONTEXT: &[&str] = &["teamharm", "textabuse", "voiceabuse", "afxhook"];
+const CONTEXT: &[&str] = &["teamharm", "textabuse", "voiceabuse", HLAE];
+const HLAE: &str = "afxhook";
+/// Sold cheats. A program that names several of them is more likely a scanner than a cheat.
+pub const NAMES: &[&str] = &["neverlose", "aimware", "onetap", "gamesense", "nixware", "fatality", "memesense", "ev0lve"];
 
 /// Cheat words that were found in a file, by group.
 #[derive(Default)]
@@ -26,16 +29,20 @@ pub struct Text {
     pub feat: Vec<&'static str>,
     pub targ: Vec<&'static str>,
     pub mem: Vec<&'static str>,
+    pub names: Vec<&'static str>,
+    server: Vec<&'static str>,
+    list: Vec<&'static str>,
     context: Vec<&'static str>,
 }
 pub struct Reader {
-    groups: [&'static [&'static str]; 6],
+    groups: [&'static [&'static str]; 9],
     finder: Words,
 }
 impl Reader {
     pub fn new() -> Reader {
         let [a, b, c, d] = sigs::groups();
-        let groups = [a, b, c, d, sigs::MEMORY_API, CONTEXT];
+        let cs = |v: &'static [&'static str]| if sigs::game() == Game::Cs { v } else { &[] };
+        let groups = [a, b, c, d, sigs::MEMORY_API, cs(NAMES), cs(sigs::SERVER_SIDE), cs(sigs::OFFSET_LISTS), CONTEXT];
         Reader { groups, finder: Words::new(&groups.concat()) }
     }
     /// The text must be lower case.
@@ -49,9 +56,13 @@ impl Reader {
             v
         };
         let g = self.groups;
-        let mut t = Text { off: next(g[0]), inter: next(g[1]), feat: next(g[2]), targ: next(g[3]), mem: next(g[4]), context: next(g[5]) };
+        let mut t = Text { off: next(g[0]), inter: next(g[1]), feat: next(g[2]), targ: next(g[3]), mem: next(g[4]), names: next(g[5]), server: next(g[6]), list: next(g[7]), context: next(g[8]) };
+        // The CS2 names in the list all end like this.
+        if !t.server.is_empty() {
+            t.inter.retain(|w| !w.ends_with('0'));
+        }
         // Next to the other reasons for a report, these two are reasons as well.
-        if t.context.iter().filter(|w| **w != "afxhook").count() >= 2 {
+        if t.context.iter().filter(|w| **w != HLAE).count() >= 2 {
             t.feat.retain(|w| !["aimbot", "wallhack"].contains(w));
         }
         t
@@ -61,26 +72,54 @@ pub fn first(v: &[&str], n: usize) -> String {
     v.iter().take(n).copied().collect::<Vec<_>>().join(", ")
 }
 impl Text {
+    pub fn lists_cheats(&self) -> bool {
+        self.names.len() >= 4
+    }
+    fn game_exe(&self) -> Option<&'static str> {
+        self.targ.iter().copied().find(|w| ["csgo.exe", "cs2.exe"].contains(w))
+    }
+    /// Places in the game's memory that only a cheat needs. The names with "m_" are the game's own, and programs that
+    /// read demos or run on a server hold them too, so those do not count here.
+    pub fn offsets(&self) -> Option<String> {
+        let off: Vec<&str> = self.off.iter().copied().filter(|w| w.starts_with("dw")).collect();
+        if off.len() >= 2 {
+            return Some(format!("holds CS memory offset names ({})", first(&off, 5)));
+        }
+        let list = self.list.first()?.trim_end_matches('/');
+        (self.game_exe().is_some() || !self.mem.is_empty()).then(|| format!("loads the public list of CS memory offsets that free cheats use ({list})"))
+    }
+    fn read_call(&self) -> Option<&'static str> {
+        self.mem.iter().copied().find(|w| ["readprocessmemory", "ntreadvirtualmemory"].contains(w))
+    }
+    /// A program that reads the memory of the game and names what cheats do with it.
+    pub fn reads_game(&self) -> Option<String> {
+        let game = self.game_exe()?;
+        let feat: Vec<&str> = self.feat.iter().copied().filter(|w| !["bunnyhop", "autostrafe"].contains(w)).collect();
+        let api = self.read_call()?;
+        (feat.len() >= 3 && !self.lists_cheats() && !self.context.contains(&HLAE)).then(|| format!("names {game}, can read its memory ({api}) and names cheat features ({})", first(&feat, 6)))
+    }
     /// A program that names the game and has the calls to put code into it.
     pub fn injects(&self) -> Option<String> {
-        let game = self.targ.iter().find(|w| ["csgo.exe", "cs2.exe"].contains(w))?;
+        let game = self.game_exe()?;
         let all = ["writeprocessmemory", "createremotethread"].iter().all(|w| self.mem.contains(w));
-        (all && !self.context.contains(&"afxhook")).then(|| format!("names {game} and holds the calls to put code into another program ({})", first(&self.mem, 5)))
+        (all && !self.context.contains(&HLAE) && !self.lists_cheats()).then(|| format!("names {game} and holds the calls to put code into another program ({})", first(&self.mem, 5)))
     }
     /// For a file that only lies there, or a module in the game. Stricter than for a program that ran: the game's own files
     /// and server plugins hold interface names, variable names and "bunnyhop" (sv_enablebunnyhopping) too.
     pub fn judge(&self) -> Option<(Level, String)> {
         let feat: Vec<&str> = self.feat.iter().copied().filter(|w| !["bunnyhop", "autostrafe"].contains(w)).collect();
-        let off: Vec<&str> = self.off.iter().copied().filter(|w| w.starts_with("dw")).collect();
         // Interfaces only the client side of the game has.
         let client = self.inter.iter().filter(|w| w.contains("Client") || w.starts_with("VGUI") || w.starts_with("VEngineModel")).count();
-        if off.len() >= 2 {
-            Some((High, format!("holds CS memory offset names ({})", first(&off, 5))))
+        if let Some(why) = self.offsets() {
+            let many = format!(", and names many cheats ({}); a scanner like this one does that too", first(&self.names, 6));
+            Some(if self.lists_cheats() { (Medium, why + &many) } else { (High, why) })
+        } else if let Some(why) = self.reads_game() {
+            Some((High, why))
         } else if self.inter.len() >= 3 && client >= 2 && feat.len() >= 2 {
             Some((High, format!("asks the game engine for its internal interfaces ({}) and names cheat features ({})", first(&self.inter, 4), first(&feat, 6))))
         } else if self.inter.len() >= 3 && client >= 2 && feat.len() == 1 {
             Some((Medium, format!("asks the game engine for its internal interfaces ({}) and holds the word '{}'", first(&self.inter, 4), feat[0])))
-        } else if !self.targ.is_empty() && feat.len() >= 3 {
+        } else if !self.targ.is_empty() && feat.len() >= 3 || feat.len() == 2 && self.game_exe().is_some() && self.read_call().is_some() {
             Some((Medium, format!("names the game ({}) and cheat features ({})", first(&self.targ, 4), first(&feat, 6))))
         } else {
             None
@@ -121,7 +160,7 @@ pub fn judge_script(g: Game, t: &str) -> Option<(Level, String)> {
     let game = targets.iter().copied().find(|w| t.contains(w))?;
     let begin = any(&["createremotethread(", "createremotethreadex(", "ntcreatethreadex(", "rtlcreateuserthread(", "queueuserapc(", "setthreadcontext("]);
     let write = any(&["writeprocessmemory(", "ntwritevirtualmemory("]);
-    let read = any(&["readprocessmemory(", "ntreadvirtualmemory(", "import pymem", "from pymem"]);
+    let read = any(&["readprocessmemory(", "ntreadvirtualmemory(", "import pymem", "from pymem", "import pymeow", "from pymeow", "import vmmpy", "import memprocfs"]);
     let name = |w: &str| w.trim_end_matches('(').to_string();
     if let (Some(b), Some(w)) = (begin, write) {
         return Some((High, format!("names {game}, writes into another program ({}) and starts code there ({})", name(w), name(b))));
@@ -134,6 +173,11 @@ pub fn judge_script(g: Game, t: &str) -> Option<(Level, String)> {
     let (off, feat) = (held(offsets), held(features));
     if (read.is_some() || write.is_some()) && off.iter().filter(|w| w.starts_with("dw")).count() >= 2 {
         return Some((High, format!("reads the memory of {game} with cheat offsets ({})", first(&off, 5))));
+    }
+    if (read.is_some() || write.is_some()) && g == Game::Cs {
+        if let Some(l) = any(sigs::OFFSET_LISTS) {
+            return Some((High, format!("reads the memory of {game} with the public list of offsets that free cheats use ({})", l.trim_end_matches('/'))));
+        }
     }
     if (read.is_some() || write.is_some()) && (!off.is_empty() || !feat.is_empty()) {
         return Some((Medium, format!("names {game}, uses another program's memory and holds cheat words ({})", first(&[off, feat].concat(), 5))));
@@ -164,11 +208,33 @@ struct Found {
     level: Level,
     why: String,
 }
+/// Programs unpack themselves deep into the temp folder, and so do cheats.
+const TEMP_DEPTH: u32 = 12;
+const READING: u64 = 16;
+/// Scripts are small and come first, then the newest programs, so a time limit only costs old files. What installers
+/// left deep in the temp folder can be thousands of files, so what is older than three days there comes last.
+fn put_in_order(list: &mut [Item], temp: &str, now: Ft) {
+    let temp = format!("{}\\", temp.trim_end_matches('\\').to_lowercase());
+    list.sort_by_cached_key(|i| {
+        let deep = i.path.to_string_lossy().to_lowercase().strip_prefix(&temp).is_some_and(|p| p.matches('\\').count() > 2);
+        (!i.script, deep && i.when < now.saturating_sub(3 * DAY), std::cmp::Reverse(i.when))
+    });
+}
+/// The folder a finding is listed under. All that lies below one folder in the temp folder came from one program.
+fn shown_folder(path: &str, temp: &str) -> String {
+    let temp = temp.trim_end_matches('\\');
+    let below = path.get(temp.len()..).filter(|_| !temp.is_empty() && path[..temp.len()].eq_ignore_ascii_case(temp)).and_then(|p| p.strip_prefix('\\'));
+    match below.and_then(|p| p.split_once('\\')) {
+        Some((top, _)) => format!("{temp}\\{top} and its subfolders"),
+        None => parent(path).into(),
+    }
+}
 pub fn files(c: &Ctx, o: &mut Out) {
     const CHECK: &str = "Cheat text in files";
-    let mut roots: Vec<(PathBuf, u32)> = vec![(c.desktop.clone().into(), 5), (c.downloads.clone().into(), 5), (c.documents.clone().into(), 5), (c.temp.clone().into(), 2),
+    let mut roots: Vec<(PathBuf, u32)> = vec![(c.desktop.clone().into(), 5), (c.downloads.clone().into(), 5), (c.documents.clone().into(), 5), (c.temp.clone().into(), TEMP_DEPTH),
         (c.roaming.clone().into(), 2), (c.localdata.clone().into(), 2), (c.progdata.clone().into(), 1), (c.profile.clone().into(), 1)];
     roots.extend(c.fixed_drives().map(|d| (format!("{}\\", d.letter).into(), 1)));
+    let start = Instant::now();
     let list = Mutex::new(vec![]);
     let whole = walk(roots, Duration::from_secs(15), |name, path, m| {
         if m.is_dir() {
@@ -183,12 +249,12 @@ pub fn files(c: &Ctx, o: &mut Out) {
         false
     });
     let mut list = list.into_inner().unwrap();
-    // Scripts are small and come first, then the newest programs, so a time limit only costs old files.
-    list.sort_by_key(|i| (!i.script, std::cmp::Reverse(i.when)));
+    put_in_order(&mut list, &c.temp, now());
     let mut seen = HashSet::new();
     list.retain(|i| seen.insert(i.path.to_string_lossy().to_lowercase()));
     let reader = Reader::new();
-    let end = Instant::now() + Duration::from_secs(12);
+    let walked = start.elapsed().as_secs_f32();
+    let end = Instant::now() + Duration::from_secs(READING);
     let (next, read) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let found = Mutex::new(vec![]);
     std::thread::scope(|s| {
@@ -222,15 +288,16 @@ pub fn files(c: &Ctx, o: &mut Out) {
         }
     });
     let read = read.into_inner();
-    o.note(format!("{read} of {} program files and scripts were read", list.len()));
+    o.note(format!("{read} of {} program files and scripts were read. Finding them took {walked:.1} s, reading {:.1} s", list.len(), start.elapsed().as_secs_f32() - walked));
     if !whole {
         o.skip(CHECK, "Not every folder was looked at within 15 seconds.");
     }
     if read < list.len() {
-        o.skip(CHECK, format!("Stopped after 12 seconds: {read} of {} program files and scripts were read, the newest ones first.", list.len()));
+        o.skip(CHECK, format!("Stopped after {READING} seconds: {read} of {} program files and scripts were read. Scripts and new files came first, old files deep in the temp folder last.", list.len()));
     }
     let mut found = found.into_inner().unwrap();
-    found.sort_by(|a, b| (a.level, &a.path).cmp(&(b.level, &b.path)));
+    // Newest first, so the limit below only leaves out older ones.
+    found.sort_by(|a, b| b.when.cmp(&a.when).then_with(|| a.path.cmp(&b.path)));
     let mut rows = vec![];
     for level in [High, Medium] {
         let mut items = vec![];
@@ -246,7 +313,7 @@ pub fn files(c: &Ctx, o: &mut Out) {
                 (_, High) => "An unsigned program file holds the text of a cheat or injector",
                 _ => "An unsigned program file holds some cheat-related text",
             };
-            items.push(Pending { title, folder: parent(&f.path).into(), name: leaf(&f.path).into(), detail: format!("{} {}", f.path, f.why), when: f.when });
+            items.push(Pending { title, folder: shown_folder(&f.path, &c.temp), name: leaf(&f.path).into(), detail: format!("{} {}", f.path, f.why), when: f.when });
         }
         let n = grouped_as(o, level, CHECK, items, 30, "Each was judged by its text, not by its name.");
         if n > 30 {
@@ -264,6 +331,29 @@ mod tests {
         Reader::new().read(t.to_ascii_lowercase().as_bytes()).judge().map(|x| x.0)
     }
     #[test]
+    fn reading_order() {
+        let now = 1000 * DAY;
+        let item = |p: &str, days: u64, script| Item { path: p.into(), size: 1, when: now - days * DAY, script };
+        let mut list = vec![
+            item("C:\\U\\Temp\\a\\b\\c\\old.dll", 7, false),
+            item("C:\\U\\Documents\\a\\b\\c\\d\\older.dll", 400, false),
+            item("C:\\U\\temp\\a\\b\\c\\d\\e\\new.dll", 1, false),
+            item("C:\\U\\Temp\\near.dll", 50, false),
+            item("C:\\U\\Temp\\a\\b\\c\\x.ps1", 90, true),
+        ];
+        put_in_order(&mut list, "C:\\U\\Temp\\", now);
+        let names: Vec<_> = list.iter().map(|i| i.path.file_name().unwrap().to_str().unwrap()).collect();
+        assert_eq!(names, ["x.ps1", "new.dll", "near.dll", "older.dll", "old.dll"]);
+    }
+    #[test]
+    fn folder_shown() {
+        let f = |p: &str| shown_folder(p, "C:\\U\\Temp\\");
+        assert_eq!(f("c:\\u\\temp\\a\\b\\c\\x.dll"), "C:\\U\\Temp\\a and its subfolders");
+        assert_eq!(f("C:\\U\\Temp\\x.dll"), "C:\\U\\Temp");
+        assert_eq!(f("C:\\U\\Temporary\\a\\x.dll"), "C:\\U\\Temporary\\a");
+        assert_eq!(f("D:\\é\\a\\x.dll"), "D:\\é\\a");
+    }
+    #[test]
     fn program_text() {
         // An internal cheat, whatever the file is called.
         assert!(level("VClient018 VEngineClient014 VClientEntityList003 aimbot triggerbot") == Some(High));
@@ -277,10 +367,33 @@ mod tests {
         assert!(level("VClient018 VEngineClient014 VClientEntityList003 aimbot wallhack teamharm textabuse triggerbot spinbot") == Some(High));
     }
     #[test]
+    fn cs2_text() {
+        // Internal and external cheats for CS2, among them ones that load their offsets from the web.
+        assert!(level("Source2Client002 Source2EngineToClient001 SchemaSystem_001 aimbot triggerbot") == Some(High));
+        assert!(level("dwLocalPlayerPawn dwEntityList") == Some(High) && level("dwLocalPlayerPawn dwLocalPlayerController") == None);
+        assert!(level("cs2.exe raw.githubusercontent.com/a2x/cs2-dumper/main/output/offsets.json") == Some(High));
+        assert!(level("see github.com/a2x/cs2-dumper/ for more") == None);
+        assert!(level("cs2.exe ReadProcessMemory aimbot triggerbot skinchanger") == Some(High) && level("cs2.exe ReadProcessMemory aimbot triggerbot") == Some(Medium));
+        // Text of .NET programs is stored with two bytes a letter.
+        let wide: Vec<u8> = "cs2.exe ReadProcessMemory aimbot triggerbot radar hack".to_lowercase().encode_utf16().flat_map(|c| c.to_le_bytes()).collect();
+        assert!(Reader::new().read(&wide).judge().map(|x| x.0) == Some(High));
+        // A server plugin, a movie tool, a demo reader, a statistics program.
+        let kit = "SchemaSystem_001 Source2Client002 Source2EngineToClient001 NetworkClientService_001 GameResourceServiceClientV001";
+        assert!(level(&format!("{kit} Source2Server001 GameResourceServiceServerV001 aimbot wallhack triggerbot")) == None);
+        assert!(level(&format!("{kit} aimbot triggerbot")) == Some(High));
+        assert!(level("AfxHookSource2 Source2Client002 Source2EngineToClient001 SchemaSystem_001 cs2.exe") == None);
+        assert!(level("m_iShotsFired m_flFlashDuration m_vecViewOffset m_aimPunchAngle ReadProcessMemory") == None);
+        assert!(level("cs2.exe ReadProcessMemory aimbot") == None);
+        // Another scanner names many cheats. That is worth a look, but no proof.
+        assert!(level("cs2.exe ReadProcessMemory aimbot triggerbot wallhack neverlose aimware onetap nixware") == Some(Medium));
+        assert!(level("dwLocalPlayer dwEntityList neverlose aimware onetap nixware") == Some(Medium));
+    }
+    #[test]
     fn injectors() {
         let i = |t: &str| Reader::new().read(t.to_ascii_lowercase().as_bytes()).injects().is_some();
         assert!(i("csgo.exe VirtualAllocEx WriteProcessMemory CreateRemoteThread"));
         assert!(!i("csgo.exe WriteProcessMemory") && !i("game.exe WriteProcessMemory CreateRemoteThread"));
+        assert!(!i("csgo.exe WriteProcessMemory CreateRemoteThread neverlose aimware onetap nixware"));
         assert!(!i("csgo.exe AfxHookSource.dll WriteProcessMemory CreateRemoteThread"));
     }
     #[test]
@@ -289,6 +402,8 @@ mod tests {
         assert!(s("find_pid('csgo.exe'); k32.WriteProcessMemory(h, a); k32.CreateRemoteThread(h, 0)") == Some(High));
         assert!(s("import pymem\npm = pymem.Pymem('cs2.exe')\ndwEntityList = 1\ndwLocalPlayer = 2") == Some(High));
         assert!(s("if name == 'csgo.exe': subprocess.run([sys.executable, inject_py, 'x.dll'])") == Some(Medium));
+        assert!(s("import pyMeow as pm\nget('https://raw.githubusercontent.com/a2x/cs2-dumper/main/output/offsets.json')\nopen_process('cs2.exe')") == Some(High));
+        assert!(s("get('https://github.com/a2x/cs2-dumper/') # cs2.exe") == None);
         // Another program, a word list, a launcher, a log reader.
         assert!(s("find_pid('notepad.exe'); WriteProcessMemory(h); CreateRemoteThread(h)") == None);
         assert!(s("words = ['csgo.exe', 'WriteProcessMemory', 'CreateRemoteThread', 'inject']") == None);

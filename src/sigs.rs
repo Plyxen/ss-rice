@@ -84,6 +84,12 @@ pub const STRONG: &[&str] = &[
     "undetek", "ezfrags", "interium", "valthrun", "aimstar", "skript.gg", "engineowning", "hazedumper",
     "sharpmonoinjector", "cs2_external", "cs2-external", "familyhook", "millionware", "sobakware", "dopium", "vredux", "inbaranium",
     "banmemaybe", "skeet.cc",
+    // Free and open source cheats for CS:GO and CS2.
+    "dragonburn-kernel", "dragonburn-kmd", "dragonburn-usermode", "osirisandextra", "bakaware", "templeware", "templecheats",
+    "aegiscs2", "pureliquid-cs2", "titled-gui-cs2", "potatoinjector",
+    "potato-injector", "cs2-trusted-injector", "cozinha_loader", "aimtux", "aqhaxcsgo", "aqhax-csgo", "mixsoftcfg", "spyexternal", "plagueware",
+    "haskihook", "sakuracsgo", "stuffwaffe", "kaaba.su", "skydome.pw", "fecurity", "aimyolo",
+    "supremacy-reborn", "bartis_internal",
 ];
 /// Words with hardly any harmless use, matched anywhere in a name: Medium.
 pub const SURE: &[&str] = &[
@@ -94,7 +100,7 @@ pub const SURE: &[&str] = &[
 /// Words with many harmless uses. Alone they count for little: a folder or an archive becomes Info, a program becomes
 /// Medium only when it is unsigned or gone. Next to a game word (see CONTEXT) they become Medium.
 pub const BOUNDED: &[&str] = &["xenos", "hack", "hacks", "bhop", "esp", "antiss"];
-const BOUNDED_CS: &[&str] = &["midnight", "fatality", "primordial", "plague", "osiris", "skeet", "weave", "xone"];
+const BOUNDED_CS: &[&str] = &["midnight", "fatality", "primordial", "plague", "osiris", "skeet", "weave", "xone", "goesp", "dexterion", "dragonburn", "vireless", "compkiller", "cs2-dumper", "cs2_dumper", "cs2-webradar", "cs2_webradar", "nullhooks"];
 /// Words that only matter for Minecraft, where a clicker alone is a cheat. Matched anywhere in a name: Medium.
 const SURE_MC: &[&str] = &["killaura", "kill aura", "autoclicker", "auto clicker", "auto-clicker", "autoclick", "ghost client", "ghostclient", "crystalaura", "crystal aura", "autocrystal", "aimassist", "aim assist"];
 const EVERYDAY_MC: &[&str] = &["vape", "drip", "slinky", "whiteout", "doomsday", "astolfo", "seppuku", "raven", "sigma", "undetected", "wurst", "xray", "x-ray"];
@@ -108,7 +114,7 @@ pub const PREFIX: &[&str] = &["loader"];
 pub const EVERYDAY: &[&str] = &[
     "pandora", "kaaba", "nemesis", "alphen", "airflow", "supremacy", "enrage", "nonagon", "icebox", "moneybot", "monobot", "perium",
     "enigma", "grimace", "vantix", "luno", "extender", "evolve", "morion", "luckycharms", "mercury", "hydra", "loader", "external",
-    "internal", "cracked", "crack", "undetected",
+    "internal", "cracked", "crack", "undetected", "asphyxia", "axion", "andromeda", "vesta", "lethality", "dainsleif", "deadcell",
 ];
 /// Words that say the name is about this game or about cheating in it.
 pub const CONTEXT: &[&str] = &["csgo", "cs2", "cs go", "cs-go", "cs_go", "cs:go", "counter-strike", "counter strike", "counterstrike", "hvh", "desync", "unknowncheats"];
@@ -126,8 +132,10 @@ pub const IGNORE: &[&str] = &["steelseries"];
 pub const DOMAINS: &[&str] = &["midnight.im", "fatality.win", "primordial.dev", "skeet.cc", "xone.fun", "evolve.xyz", "arctic.tech", "clarity.tk", "azura.uno"];
 /// Screenshare tools. Blocking them takes a deliberate step.
 pub const SS_SITES: &[&str] = &["detect.ac", "echo.ac", "avenge.ac", "paladin.ac", "pid.ac", "anticheat.ac"];
-/// Forums. The first two deal with many games, the others with Counter-Strike.
-pub const DOMAINS_INFO: &[&str] = &["unknowncheats.me", "guidedhacking.com", "yougame.biz", "hackvshack.net"];
+/// Forums. The first two deal with many games, the next two with Counter-Strike. After them shops with cheats for many
+/// games: what somebody got there may be for another one.
+pub const DOMAINS_INFO: &[&str] = &["unknowncheats.me", "guidedhacking.com", "yougame.biz", "hackvshack.net",
+    "battlelog.co", "skycheats.com", "lavicheats.com", "iwantcheats.net", "cosmocheats.com", "wallhax.com", "cheatermad.com", "cheater.fun", "privatecheatz.com"];
 pub const DOMAINS_MC: &[&str] = &[
     "vape.gg", "wurstclient.net", "meteorclient.com", "liquidbounce.net", "aristois.net", "rusherhack.org", "impactclient.net", "futureclient.net",
     "riseclient.com", "intent.store", "prestigeclient.vip", "198macros.com", "bobertmacros.store", "nuxor.org", "karma.rip", "asteria.rip",
@@ -155,15 +163,25 @@ pub const OFFSETS: &[&str] = &[
     "dwLocalPlayer", "dwEntityList", "dwGlowObjectManager", "dwForceJump", "dwForceAttack", "dwClientState_ViewAngles", "dwViewMatrix",
     "dwRadarBase", "m_iCrosshairId", "m_flFlashMaxAlpha", "m_flFlashDuration", "m_bSpottedByMask", "m_aimPunchAngle", "m_iGlowIndex",
     "m_dwBoneMatrix", "m_iShotsFired", "m_vecViewOffset",
+    // CS2. Its dwLocalPlayerPawn and dwLocalPlayerController hold the first name of this list.
+    "dwCSGOInput", "dwGameEntitySystem", "dwPlantedC4", "dwViewAngles", "dwGameRules",
 ];
+/// Public lists of memory offsets that free cheats load when they start, so they keep working after a game update.
+pub const OFFSET_LISTS: &[&str] = &["cs2-dumper/", "hazedumper/"];
 pub const INTERFACES: &[&str] = &[
     "VClient018", "VEngineClient014", "VClientEntityList003", "VGUI_Panel009", "VEngineModel016", "EngineTraceClient004",
     "VModelInfoClient004", "VClientPrediction001", "VDebugOverlay004", "VMaterialSystem080", "GameMovement001", "VEngineCvar007",
     "VGUI_Surface031",
+    // CS2. Server plugins hold these too, together with the ones in SERVER_SIDE.
+    "Source2Client0", "Source2EngineToClient0", "GameResourceServiceClientV0", "NetworkClientService_0", "SchemaSystem_0",
 ];
+/// CS2 names of the server's side. The kit that server plugins are built with holds all names of the game, a cheat only
+/// the few it uses, and none of these.
+pub const SERVER_SIDE: &[&str] = &["Source2Server0", "Source2GameClients0", "GameResourceServiceServerV0"];
 pub const FEATURES: &[&str] = &[
     "aimbot", "triggerbot", "wallhack", "ragebot", "legitbot", "antiaim", "anti-aim", "skinchanger", "bunnyhop", "autostrafe",
     "fakelag", "silent aim", "spinbot", "glow esp", "no recoil", "norecoil", "radar hack",
+    "knifebot",
 ];
 pub const TARGETS: &[&str] = &["csgo.exe", "cs2.exe", "client_panorama.dll", "counter-strike: global offensive", "valve001"];
 pub const FEATURES_MC: &[&str] = &[
@@ -233,6 +251,22 @@ pub const CHEAT_DIRS: &[CheatDir] = &[
     dir("DuneCore", CS2, "%APPDATA%\\dunecore", &[]),
     dir("Enigma", CS2, "%SystemDrive%\\en1gma-tech", &[]),
     dir("ExHack", CS2, "%SystemDrive%\\ExHack", &[]),
+    // Free cheats, from the paths in their public source.
+    dir("DragonBurn", CS2, "%DOCUMENTS%\\DragonBurn", &["Data", "default.cfg"]),
+    dir("Asphyxia", CS2, "%DOCUMENTS%\\.asphyxia", &[]),
+    dir("Axion", CS2, "%DOCUMENTS%\\.cs2\\settings", &["\u{0}"]),
+    dir("Vireless", CS2, "%DOCUMENTS%\\Vireless", &["Offsets"]),
+    dir("Titled GUI", CS2, "%DOCUMENTS%\\Titled\\CS2\\External", &[]),
+    dir("ProExt", CS2, "%DOCUMENTS%\\ProExt", &["default.conf.json"]),
+    dir("Aegis", CS2, "%LOCALAPPDATA%\\AegisCS2", &[]),
+    dir("Dexterion", CS2, "%SystemDrive%\\Dexterion", &["Config"]),
+    dir("GOESP", GO, "%DOCUMENTS%\\GOESP", &[]),
+    dir("NullHooks", GO, "%DOCUMENTS%\\NullHooks", &[]),
+    dir("Bartis internal", GO, "%DOCUMENTS%\\Bartis_internal", &[]),
+    dir("Dainsleif", GO, "%PUBLIC%\\Documents\\Dainsleif", &["savedata.toml", "offsets.toml"]),
+    dir("Plagueware", GO, "%APPDATA%\\Plagueware", &[]),
+    dir("MixSoft", GO, "%LOCALAPPDATA%\\MixSoftCFG", &[]),
+    dir("AqHax", GO, "%LOCALAPPDATA%\\AqHaxCSGO", &[]),
 ];
 /// Folders cheats create inside the game folder. The two short ones need a script folder inside to count as High.
 pub const GAME_SUBDIRS: &[(&str, &str)] = &[
@@ -301,6 +335,13 @@ fn weak(name: &str, g: Game) -> Option<(String, Kind)> {
         }
     }
     let name = name.as_str();
+    // A name that speaks of the other game says nothing about this one. ("docs2" does not speak of CS2.)
+    let other: &[&str] = if mc { &["csgo", "cs2", "cs:go", "counter-strike", "counterstrike"] } else { &["minecraft"] };
+    let own: &[&str] = if mc { &["minecraft"] } else { &["csgo", "cs2", "counter-strike", "counterstrike"] };
+    let speaks = |v: &[&str]| v.iter().any(|w| name.match_indices(w).any(|x| !(w.len() == 3 && x.0 > 0 && letter(name.as_bytes().get(x.0 - 1)))));
+    if speaks(other) && !speaks(own) {
+        return None;
+    }
     if let Some((_, w)) = earliest(name, SURE).or_else(|| earliest(name, SURE_MC).filter(|_| mc)) {
         return Some((w.into(), Kind::Sure));
     }
@@ -485,8 +526,11 @@ mod tests {
             ("SimpleInjector.Integration.AspNetCore.dll", "-"),
             ("SimpleInjector.dll", "-"),
             ("SimpleInjector.exe", "Medium:injector"),
-            ("free aimbot.zip", "Medium:aimbot"),
+            ("free aimbot.zip", "Medium:aimbot"), ("minecraft aimbot.zip", "-"), ("csgo-legacy-wallhack", "Medium:wallhack"),
             ("familyhook2025.dll", "High:familyhook"),
+            ("DragonBurn.exe", "Medium:dragonburn"), ("DragonBurn.dmg", "Info:dragonburn"), ("DragonBurn-kernel.exe", "High:dragonburn-kernel"),
+            ("asphyxia-cs2-main.zip", "Medium:asphyxia"), ("anubis-csgo smokes.zip", "-"), ("cs2_webradar.exe", "Medium:cs2_webradar"), ("NullHooks", "Info:nullhooks"), ("Asphyxia.mp3", "-"), ("cs2-dumper.exe", "Medium:cs2-dumper"), ("dumper.exe", "-"), ("cs2 demo dumper.exe", "-"),
+            ("GOESP.dll", "Medium:goesp"), ("algoespecial.exe", "-"), ("de_anubis_cs2.zip", "-"), ("Axion.exe", "-"),
             ("Чит EXTERNAL.rar", "Medium:чит"),
             ("читать.exe", "-"),
             ("Читы для кс.zip", "Medium:читы"),
@@ -505,6 +549,7 @@ mod tests {
             ("Microsoft-Windows-EnterpriseClientSync-Host-Package~amd64.cat", "-"), ("amd64_microsoft-windows-e..riseclientsync-host_31bf.manifest", "-"),
             ("bratwurst.exe", "-"), ("minecraft_1.8.9.jar", "-"), ("fabric-loader-0.18.4.jar", "-"), ("raven.exe", "-"), ("future.exe", "-"),
             // A CS cheat is not looked for in a Minecraft check, an injector always is.
+            ("csgo-legacy-wallhack", "-"), ("cs2 triggerbot.zip", "-"), ("docs2 aimbot.zip", "Medium:aimbot"), ("minecraft csgo aimbot.zip", "Medium:aimbot"),
             ("neverlose.exe", "-"), ("midnight.exe", "-"), ("Extreme Injector v3.exe", "High:extreme injector"),
         ] {
             assert_eq!(test_for(Game::Minecraft, text).map_or("-".into(), |h| format!("{}:{}", h.level.name(), h.word)), want, "{text}");
@@ -538,6 +583,7 @@ mod tests {
         assert!(domain_hit("cdn.arctic.tech").is_some() && domain_hit("antarctic.tech").is_none());
         assert!(domain_hit("neverlose.cc").is_some() && domain_hit("gamesense.steelseries.com").is_none());
         assert!(domain_info("www.unknowncheats.me").is_some());
+        assert!(domain_info("www.battlelog.co").is_some() && domain_info("battlelog.com").is_none() && domain_hit("battlelog.co").is_none());
     }
     #[test]
     fn archives() {

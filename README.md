@@ -38,7 +38,7 @@ The report holds personal data: account names, file names, programs used and whe
 - Archives opened in WinRAR and 7-Zip, and programs the firewall asked about
 - Opened folders, Explorer searches and typed commands
 - Drivers, startup programs and Windows logs
-- Websites looked up or visited, and downloads. The browser history is searched on the PC, and only cheat sites, cheat forums and cheat downloads go into the report
+- Websites looked up or visited, and downloads. The browser history is searched on the PC, and only cheat sites, cheat forums, cheat shops and cheat downloads go into the report
 - Counter-Strike: Steam accounts used on the PC, and the game folder
 - Minecraft: mods, texture packs (also a renamed x-ray pack), files the running game has open, game versions, game logs, and the names of the accounts in the launchers. Login tokens are never written down
 

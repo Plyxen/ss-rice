@@ -38,7 +38,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$ToolVersion = '1.10'
+$ToolVersion = '1.11'
 
 # Windows PowerShell started from inside PowerShell 7 inherits that version's module folders and
 # then cannot load its own built-in modules: every signature check fails and signed programs get
@@ -70,9 +70,21 @@ $Sig = @{
     Strong       = @('neverlose', 'nixware', 'aimware', 'gamesense', 'onetap', 'memesense',
                      'plaguecheat', 'interwebz', 'iniuria', 'pellix', 'exloader', 'legendware',
                      'ev0lve', 'rifk7', 'spirthack', 'kdmapper', 'extremeinjector',
-                     'extreme injector', 'xenos64', 'xenos.exe')
+                     'extreme injector', 'xenos64', 'xenos.exe',
+                     'rawetrip', 'ilikefeet', 'cshskins', 'ryzextr', 'dunecore', 'sharkhack', 'exhack', 'en1gma',
+                     'osiriscs2', 'yeahnot', 'fluidaim', 'csgosimple', 'undetek', 'ezfrags', 'interium',
+                     'valthrun', 'aimstar', 'skript.gg', 'engineowning', 'hazedumper', 'sharpmonoinjector',
+                     'cs2_external', 'cs2-external', 'familyhook', 'millionware', 'sobakware', 'dopium', 'vredux',
+                     'inbaranium', 'banmemaybe', 'skeet.cc', 'dragonburn-kernel', 'dragonburn-kmd',
+                     'dragonburn-usermode', 'osirisandextra', 'bakaware', 'templeware', 'templecheats', 'aegiscs2',
+                     'pureliquid-cs2', 'titled-gui-cs2', 'potatoinjector', 'potato-injector',
+                     'cs2-trusted-injector', 'cozinha_loader', 'aimtux', 'aqhaxcsgo', 'aqhax-csgo', 'mixsoftcfg',
+                     'spyexternal', 'plagueware', 'haskihook', 'sakuracsgo', 'stuffwaffe', 'kaaba.su',
+                     'skydome.pw', 'fecurity', 'aimyolo', 'supremacy-reborn', 'bartis_internal')
     WeakBounded  = @('midnight', 'fatality', 'primordial', 'plague', 'osiris', 'skeet', 'weave',
-                     'xone', 'xenos', 'hack', 'hacks', 'bhop', 'esp')
+                     'xone', 'xenos', 'hack', 'hacks', 'bhop', 'esp',
+                     'goesp', 'dexterion', 'dragonburn', 'vireless', 'compkiller', 'cs2-dumper', 'cs2_dumper',
+                     'cs2-webradar', 'cs2_webradar', 'nullhooks')
     WeakAnywhere = @('cheat', 'aimbot', 'wallhack', 'triggerbot', 'injector', 'spoofer',
                      'bunnyhop', 'processhacker', 'process hacker', 'antiss', 'anti-ss', 'ssbypass',
                      'bypass', 'stringcleaner', 'tracecleaner', 'stealth-tool', 'selfdestruct', 'multihack')
@@ -81,8 +93,12 @@ $Sig = @{
     # "chit" (cheat) with its plural forms as a whole word, "inzhektor" (injector), "aimbot".
     WeakRussian  = '(?<![\u0400-\u04FF])\u0447\u0438\u0442(\u044B|\u043E\u0432|\u0435\u0440|\u0435\u0440\u044B)?(?![\u0400-\u04FF])|\u0438\u043D\u0436\u0435\u043A\u0442\u043E\u0440|\u0430\u0438\u043C\u0431\u043E\u0442'
     # Extra domain fragments checked against the DNS cache (the Strong list is checked too).
-    Domains      = @('midnight.im', 'fatality.win', 'primordial.dev', 'skeet.cc', 'xone.fun')
-    DomainsInfo  = @('unknowncheats', 'yougame.biz')
+    Domains      = @('midnight.im', 'fatality.win', 'primordial.dev', 'skeet.cc', 'xone.fun',
+                     'evolve.xyz', 'arctic.tech', 'clarity.tk', 'azura.uno')
+    DomainsInfo  = @('unknowncheats', 'yougame.biz',
+                     'guidedhacking.com', 'hackvshack.net', 'battlelog.co', 'skycheats.com', 'lavicheats.com',
+                     'iwantcheats.net', 'cosmocheats.com', 'wallhax.com', 'cheatermad.com', 'cheater.fun',
+                     'privatecheatz.com')
     # Signed-but-vulnerable drivers commonly abused to map cheat drivers.
     Drivers      = @('iqvw64e.sys', 'capcom.sys', 'gdrv.sys', 'dbutil_2_3.sys')
     # Paths containing these words are never treated as a Strong match
@@ -124,8 +140,8 @@ $script:ReStrong = New-Object regex ('(' + (Join-Alternatives $Sig.Strong) + ')'
 $script:ReWeak = New-Object regex ('(?<![a-z])(' + (Join-Alternatives $Sig.WeakBounded) + ')(?![a-z])|(?<!anti[ _-]?)(?<!simple(?=injector\.(?:dll|integration|packaging)))(' +
     (Join-Alternatives $Sig.WeakAnywhere) + ')|^(' + (Join-Alternatives $Sig.WeakPrefix) + ')(?![a-z])|' + $Sig.WeakRussian), 'IgnoreCase'
 $script:ReIgnore = New-Object regex ('(' + (Join-Alternatives $Sig.Ignore) + ')'), 'IgnoreCase'
-$script:ReDomain = New-Object regex ('(' + (Join-Alternatives ($Sig.Strong + $Sig.Domains)) + ')'), 'IgnoreCase'
-$script:ReDomainInfo = New-Object regex ('(' + (Join-Alternatives $Sig.DomainsInfo) + ')'), 'IgnoreCase'
+$script:ReDomain = New-Object regex ('(' + (Join-Alternatives $Sig.Strong) + '|(?<![a-z0-9-])(?:' + (Join-Alternatives $Sig.Domains) + ')(?![a-z0-9-]))'), 'IgnoreCase'
+$script:ReDomainInfo = New-Object regex ('(?<![a-z0-9-])(' + (Join-Alternatives $Sig.DomainsInfo) + ')(?![a-z0-9-])'), 'IgnoreCase'
 
 function Format-Time($Value) {
     if ($Value -is [DateTime]) { return $Value.ToString('yyyy-MM-dd HH:mm:ss') }
@@ -3338,7 +3354,7 @@ Invoke-Check 'Downloads and disguised programs' {
                     Add-Finding High 'Download origin' ("File was downloaded from a site matching '{0}'" -f $m.Value.ToLower()) ('{0} (from {1})' -f $fi.FullName, $from) $fi.CreationTime
                 }
                 elseif ($script:ReDomainInfo.IsMatch($from)) {
-                    Add-Finding Medium 'Download origin' 'File was downloaded from a cheat forum' ('{0} (from {1})' -f $fi.FullName, $from) $fi.CreationTime
+                    Add-Finding Medium 'Download origin' 'File was downloaded from a cheat forum or shop' ('{0} (from {1})' -f $fi.FullName, $from) $fi.CreationTime
                 }
                 if ($m.Success -or $script:ReDomainInfo.IsMatch($from) -or $fi.CreationTime -ge $Since) {
                     $originRows += [pscustomobject]@{ Downloaded = (Format-Time $fi.CreationTime); File = $fi.FullName; From = $from }
@@ -4227,7 +4243,7 @@ Invoke-Check 'DNS cache' {
         }
         $m = $script:ReDomainInfo.Match($n)
         if ($m.Success) {
-            Add-Finding Info 'DNS cache' 'This PC recently looked up a cheat forum domain' $n
+            Add-Finding Info 'DNS cache' 'This PC recently looked up a cheat forum or shop' $n
             $rows += [pscustomobject]@{ Domain = $n; Match = $m.Value.ToLower() }
         }
     }

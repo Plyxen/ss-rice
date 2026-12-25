@@ -25,7 +25,8 @@ pub fn program_memory(c: &Ctx, o: &mut Out) {
     }
     let own: &[&str] = &["sharpmonoinjector", "ilikefeet", "stringcleaner"];
     let [a, b, d, e] = sigs::groups();
-    let groups = [a, b, d, e, own];
+    let cs = |v: &'static [&'static str]| if c.game == sigs::Game::Cs { v } else { &[] };
+    let groups = [a, b, d, e, own, cs(crate::texts::NAMES), cs(sigs::SERVER_SIDE)];
     let words: Vec<&str> = groups.concat();
     let finder = Words::new(&words);
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -61,20 +62,24 @@ pub fn program_memory(c: &Ctx, o: &mut Out) {
             rows.push(row![p.path, p.pid, fmt(p.started), "another copy of this scanner"]);
             continue;
         }
+        // Another scanner names many cheats, and a program for server plugins holds all names of the engine.
+        let (scanner, server) = (f[5].len() >= 4, !f[6].is_empty());
         let show = |v: &[&str]| v.iter().take(6).copied().collect::<Vec<_>>().join(", ");
         // A chat or browser may show a few of these words, so it takes more of them than in a file.
-        let (level, why) = if off.len() >= 4 {
+        // The names with "m_" are the game's own; programs that read demos hold them too.
+        let dw = off.iter().filter(|w| w.starts_with("dw")).count();
+        let (level, why) = if off.len() >= 4 && dw >= 2 {
             (Some(High), format!("CS memory offset names ({})", show(off)))
-        } else if inter.len() >= 3 && feat.len() >= 2 {
+        } else if inter.len() >= 3 && feat.len() >= 2 && !server {
             (Some(High), format!("engine interfaces ({}) and cheat features ({})", show(inter), show(feat)))
         } else if !targ.is_empty() && feat.len() >= 5 {
             (Some(High), format!("the game's name ({}) and cheat features ({})", show(targ), show(feat)))
-        } else if off.len() >= 2 || (!targ.is_empty() && feat.len() >= 3) {
+        } else if dw >= 2 || (!targ.is_empty() && feat.len() >= 3) {
             (Some(Medium), format!("words from cheats ({})", show(&[off.clone(), feat.clone()].concat())))
         } else {
             (None, show(&[off.clone(), inter.clone(), feat.clone()].concat()))
         };
-        if let Some(l) = level {
+        if let Some(l) = level.map(|l| if scanner { Medium } else { l }) {
             o.add(l, CHECK, "A running unsigned program holds cheat-related text in memory", format!("{} (PID {}): {why}", p.path, p.pid), p.started);
         }
         rows.push(row![p.path, p.pid, fmt(p.started), [why.as_str(), note].iter().filter(|x| !x.is_empty()).copied().collect::<Vec<_>>().join("; ")]);
